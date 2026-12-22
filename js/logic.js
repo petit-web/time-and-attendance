@@ -16,9 +16,10 @@
       },
       codes: [],   // { id, code, name, active, start, end, budget, procs: [{ id, code, name }] }
                    // start/end: 計上できる期間（空なら制限なし） budget: 全体の予定工数（分、空なら未設定）
-      days: {},    // 'YYYY-MM-DD': { start, end, break, holiday, work: { 'codeId/procId': 分 }, plan: 予定（workと同じ形） }
+      days: {},    // 'YYYY-MM-DD': { start, end, break, holiday, work: { 'codeId/procId': 分 }, plan: { 'codeId/': 分 }, place: '勤務場所' }
+                 // 実績は工程ごと、予定はオーダー（工数コード）ごとに持つ
       weeks: {},   // '月曜の日付': ['codeId/procId', ...] その週に表示する行
-      monthPlans: {}, // 'YYYY-MM': { 'codeId/procId': その月の予定合計（分）。0 は行だけ追加した状態 }
+      monthPlans: {}, // 'YYYY-MM': { 'codeId/': その月の予定合計（分）。0 は行だけ追加した状態 }
       lastBackup: null,
       stamps: {},     // 項目ごとの更新時刻。消した項目の時刻も残し、端末間の統合に使う
     };
@@ -161,7 +162,7 @@
     if (!day.work) day.work = {};
     if (!day.plan) day.plan = {};
     fn(day);
-    for (const k of ['start', 'end', 'break', 'holiday']) if (day[k] == null) delete day[k];
+    for (const k of ['start', 'end', 'break', 'holiday', 'place']) if (day[k] == null) delete day[k];
     if (!Object.keys(day.work).length) delete day.work;
     if (!Object.keys(day.plan).length) delete day.plan;
     if (!Object.keys(day).length) delete db.days[date];
@@ -173,7 +174,7 @@
       if (field === 'start' && value != null && wasEmpty && day.break == null) day.break = db.settings.breakMinutes;
     });
   }
-  // kind: 'work' 実績 / 'plan' 予定
+  // kind: 'work' 実績（key は 'codeId/procId'） / 'plan' 予定（key は 'codeId/'）
   function setWork(db, date, key, min, kind = 'work') {
     editDay(db, date, (day) => {
       if (min) day[kind][key] = min;
@@ -205,15 +206,19 @@
   }
 
   // ---- マスタ ----
-  function lookup(db, key) {
+  const orderKey = (key) => key.slice(0, key.indexOf('/') + 1); // 'codeId/procId' -> 'codeId/'
+  function lookup(db, key) { // オーダー単位の key では proc が空になる
     const [cid, pid] = key.split('/');
     const code = db.codes.find((c) => c.id === cid);
     const proc = code && code.procs.find((p) => p.id === pid);
-    return { code: code || { id: cid, code: '（不明）', name: '' }, proc: proc || { id: pid, code: '?', name: '' } };
+    return { code: code || { id: cid, code: '（不明）', name: '' }, proc: proc || { id: pid, code: pid ? '?' : '', name: '' } };
   }
   function sortKeys(db, keys) { // マスタの並び順
     const order = new Map();
-    db.codes.forEach((c) => c.procs.forEach((p) => order.set(`${c.id}/${p.id}`, order.size)));
+    db.codes.forEach((c) => {
+      order.set(`${c.id}/`, order.size);
+      c.procs.forEach((p) => order.set(`${c.id}/${p.id}`, order.size));
+    });
     const rank = (k) => (order.has(k) ? order.get(k) : Infinity);
     return [...new Set(keys)].sort((a, b) => (rank(a) === rank(b) ? 0 : rank(a) - rank(b)));
   }
@@ -231,9 +236,12 @@
   // ---- 週の行 ----
   function weekRows(db, monday) {
     const keys = [...(db.weeks[monday] || [])];
-    for (const d of weekDates(monday)) keys.push(...dayKeys(db.days[d]));
+    for (const d of weekDates(monday)) keys.push(...Object.keys((db.days[d] || {}).work || {}));
+    // 予定のあるオーダーは、実績をすぐ入れられるように全工程を出す
+    for (const c of db.codes) if (plannedInWeek(db, monday, `${c.id}/`)) keys.push(...c.procs.map((p) => `${c.id}/${p.id}`));
     return sortKeys(db, keys);
   }
+  const plannedInWeek = (db, monday, key) => weekDates(monday).some((d) => getWork(db, d, orderKey(key), 'plan'));
   function previousRows(db, monday) { // 直近の、行がある週（最大1年さかのぼる）
     for (let i = 1, w = monday; i <= 53; i++) {
       w = addDays(w, -7);
@@ -319,8 +327,14 @@
     return { budget, planned, actual, unplanned: budget == null ? null : budget - planned, rest: budget == null ? null : budget - actual };
   }
 
+  function places(db) { // 勤務場所の候補。よく使う順
+    const n = new Map();
+    for (const day of Object.values(db.days)) if (day.place) n.set(day.place, (n.get(day.place) || 0) + 1);
+    return [...n.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 30).map((x) => x[0]);
+  }
+
   // ---- 集計・CSV ----
-  function aggregate(db, dates) { // [{ code, total, plan, procs: [{ proc, min, plan }] }]
+  function aggregate(db, dates) { // [{ code, total, plan, procs: [{ proc, min }] }]
     const map = new Map();
     for (const d of dates)
       for (const k of new Set(dayKeys(db.days[d]))) {
@@ -335,7 +349,7 @@
       let g = groups.find((x) => x.code.id === code.id);
       if (!g) groups.push((g = { code, total: 0, plan: 0, procs: [] }));
       const v = map.get(k);
-      g.procs.push({ proc, min: v.min, plan: v.plan });
+      if (proc.id) g.procs.push({ proc, min: v.min });
       g.total += v.min;
       g.plan += v.plan;
     }
@@ -360,12 +374,12 @@
   }
   function attendanceCsv(db, dates) {
     const f = (m) => fmtHours(m, db.settings.format);
-    const rows = [['日付', '曜日', '区分', '出勤', '退勤', '休憩(分)', '勤務時間', '残業時間', '工数予定計', '工数実績計', '未計上']];
+    const rows = [['日付', '曜日', '区分', '出勤', '退勤', '休憩(分)', '勤務時間', '残業時間', '工数予定計', '工数実績計', '未計上', '勤務場所']];
     for (const d of dates) {
       const day = db.days[d] || {};
       const c = calcDay(db, d);
       rows.push([d, WEEKDAYS[toDate(d).getDay()], isHoliday(db, d) ? '休日' : '平日',
-        fmtTime(day.start), fmtTime(day.end), day.break, f(c.work), f(c.overtime), c.plan ? f(c.plan) : '', c.alloc ? f(c.alloc) : '', f(c.diff)]);
+        fmtTime(day.start), fmtTime(day.end), day.break, f(c.work), f(c.overtime), c.plan ? f(c.plan) : '', c.alloc ? f(c.alloc) : '', f(c.diff), day.place]);
     }
     return toCsv(rows);
   }
@@ -410,6 +424,7 @@
           day[k] = v[k];
         }
         if (typeof v.holiday === 'boolean') day.holiday = v.holiday;
+        if (typeof v.place === 'string' && v.place) day.place = v.place;
         for (const kind of ['work', 'plan'])
           for (const [k, m] of Object.entries(v[kind] || {})) {
             if (!isMin(m)) bad(`${d} の工数が正しくありません`);
@@ -430,6 +445,23 @@
     if (isObj(raw.stamps))
       for (const [p, t] of Object.entries(raw.stamps)) if (Number.isSafeInteger(t) && t > 0) db.stamps[p] = t;
     if (typeof raw.lastBackup === 'string') db.lastBackup = raw.lastBackup;
+    return planByOrder(db);
+  }
+  // 以前は予定も工程ごとだった。オーダーごとの合計に直す（どの端末で直しても同じ結果になる）
+  function planByOrder(db) {
+    const convert = (plan, path) => {
+      for (const k of Object.keys(plan || {})) {
+        const to = orderKey(k);
+        if (to === k) continue;
+        plan[to] = (plan[to] || 0) + plan[k];
+        delete plan[k];
+        const from = db.stamps[path + k];
+        if (from) db.stamps[path + to] = Math.max(from, db.stamps[path + to] || 0);
+      }
+    };
+    for (const [d, day] of Object.entries(db.days)) convert(day.plan, `days|${d}|plan|`);
+    for (const [ym, p] of Object.entries(db.monthPlans)) convert(p, `monthPlans|${ym}|`);
+    for (const p of Object.keys(db.stamps)) if (/^(days\|[^|]+\|plan|monthPlans\|[^|]+)\|.*\/./.test(p)) delete db.stamps[p];
     return db;
   }
 
@@ -444,7 +476,7 @@
       put(['codes', c.id], { id: c.id, code: c.code, name: c.name, active: c.active, start: c.start, end: c.end, budget: c.budget,
         procs: c.procs.map((p) => ({ id: p.id, code: p.code, name: p.name })) });
     for (const [d, day] of Object.entries(db.days)) {
-      for (const k of ['start', 'end', 'break', 'holiday']) put(['days', d, k], day[k]);
+      for (const k of ['start', 'end', 'break', 'holiday', 'place']) put(['days', d, k], day[k]);
       for (const kind of ['work', 'plan']) for (const [k, v] of Object.entries(day[kind] || {})) put(['days', d, kind, k], v);
     }
     for (const [w, keys] of Object.entries(db.weeks)) for (const k of keys) put(['weeks', w, k], true);
@@ -506,11 +538,13 @@
     for (const key of [...used].sort()) {
       const [cid, pid] = key.split('/'), p = `codes${SEP}${cid}`;
       const olds = [fa.get(p), fb.get(p)].filter(Boolean).sort().map((x) => JSON.parse(x));
-      const src = olds.find((c) => c.procs.some((x) => x.id === pid));
-      if (!src) continue;
-      const cur = map.has(p) ? JSON.parse(map.get(p)) : { ...src, procs: [] };
-      if (cur.procs.some((x) => x.id === pid)) continue;
-      cur.procs.push(src.procs.find((x) => x.id === pid));
+      const src = olds.find((c) => !pid || c.procs.some((x) => x.id === pid));
+      if (!src || (!pid && map.has(p))) continue;
+      const cur = map.has(p) ? JSON.parse(map.get(p)) : { ...src, procs: pid ? [] : src.procs };
+      if (pid) {
+        if (cur.procs.some((x) => x.id === pid)) continue;
+        cur.procs.push(src.procs.find((x) => x.id === pid));
+      }
       map.set(p, JSON.stringify(cur));
       stamps[p] = (stamps[p] || 0) + 1;
     }
@@ -522,7 +556,7 @@
     WEEKDAYS, defaultDb, ymd, toDate, addDays, mondayOf, weekDates, monthDates, addMonths, clean,
     parseTime, parseHours, parseBreak, fmtTime, fmtHours, isHoliday, calcDay, totals, stampTarget,
     setField, setWork, getWork, inPeriod, overlaps, fmtPeriod, periodErrors, lookup, sortKeys, isUsed, dropRows, weekRows, previousRows, aggregate,
-    MAX_TOTAL, monthTarget, setMonthTarget, allocated, monthRows, previousMonthRows, removeMonthRow, planRoom, distribute, byFewestDays, budgetOf,
+    MAX_TOTAL, orderKey, plannedInWeek, places, monthTarget, setMonthTarget, allocated, monthRows, previousMonthRows, removeMonthRow, planRoom, distribute, byFewestDays, budgetOf,
     workCsv, attendanceCsv, normalizeDb,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

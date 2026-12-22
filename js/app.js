@@ -11,7 +11,6 @@
   let monday = L.mondayOf(today());
   let month = today().slice(0, 7);
   let fromToday = true; // 今月の割り振りを今日以降に限る
-  let mode = 'work'; // 工数欄で入力する対象 work: 実績 / plan: 予定
   let snapshot;             // 最後に保存した時点の内容。次の保存で変わった項目を見つける
   let pendingReload = false; // ダイアログを開いている間に、別タブで変更があった
   let pendingRender = false; // 入力の途中なので、画面の更新を待っている
@@ -119,11 +118,11 @@
 
   const KIND = { work: '実績', plan: '予定' };
   const periodErrorText = (e) =>
-    `${md(e.date)} ${e.code.code} ${e.proc.code} の${KIND[e.kind]} ${hours(e.min)} は、計上できる期間（${L.fmtPeriod(e.code)}）の外です`;
+    `${md(e.date)} ${e.code.code}${e.proc.code && ` ${e.proc.code}`} の${KIND[e.kind]} ${hours(e.min)} は、計上できる期間（${L.fmtPeriod(e.code)}）の外です`;
   function periodErrorHtml(dates, link) {
     const errs = L.periodErrors(db, dates);
     return errs.length ? `<div class="errors"><b>期間外の工数が${errs.length}件あります</b><ul>${errs.map((e) => `<li>${esc(periodErrorText(e))}${
-      link ? ` <button class="plain" data-act="goto" data-date="${e.date}" data-mode="${e.kind}">入力を開く</button>` : ''}</li>`).join('')}</ul></div>` : '';
+      link ? ` <button class="plain" data-act="goto" data-date="${e.date}">入力を開く</button>` : ''}</li>`).join('')}</ul></div>` : '';
   }
 
   function download(name, text, type) {
@@ -140,26 +139,28 @@
     const rows = L.weekRows(db, monday);
     const day = (d) => db.days[d] || {};
     const cells = (fn) => dates.map((d) => `<td class="${dayClass(d)}">${fn(d)}</td>`).join('');
-    const input = (row, label, fmt) => `<tr><th colspan="2" class="label">${label}</th>${cells((d) =>
-      `<input data-field="${row}" data-date="${d}" value="${esc(fmt(day(d)[row]))}" aria-label="${md(d)} ${label}" autocomplete="off">`)}<td></td><td></td></tr>`;
+    const input = (row, label, fmt, attrs = '') => `<tr><th colspan="2" class="label">${label}</th>${cells((d) =>
+      `<input data-field="${row}" data-date="${d}" value="${esc(fmt(day(d)[row]))}" aria-label="${md(d)} ${label}" autocomplete="off" ${attrs}>`)}<td></td><td></td></tr>`;
     const computed = (id, label) => `<tr><th colspan="2" class="label">${label}</th>${dates.map((d) =>
       `<td class="num ${dayClass(d)}" data-out="${id}" data-date="${d}"></td>`).join('')}<td class="num" data-sum="${id}"></td><td></td></tr>`;
 
+    const cell = (attr, key, d, code, label, value) => {
+      const out = !L.inPeriod(code, d);
+      return `<input ${attr}="${esc(key)}" data-date="${d}" class="${out ? 'out' : ''}" ${out ? `title="期間外（${L.fmtPeriod(code)}）"` : ''} value="${esc(hours(value))}" aria-label="${md(d)} ${esc(code.code)} ${label}" autocomplete="off">`;
+    };
     let prev = null;
     const body = rows.map((k) => {
-      const { code, proc } = L.lookup(db, k);
-      const first = code.id !== prev;
-      prev = code.id;
-      return `<tr class="work-row">
-        <th>${first ? `<div class="code">${esc(code.code)}</div><div class="sub name" title="${esc(code.name)}">${esc(code.name)}</div>${L.fmtPeriod(code) ? `<div class="sub">${L.fmtPeriod(code)}</div>` : ''}` : ''}</th>
+      const { code, proc } = L.lookup(db, k), order = L.orderKey(k);
+      const head = order === prev ? '' : `<tr class="plan-row">
+        <th><div class="code">${esc(code.code)}</div><div class="sub name" title="${esc(code.name)}">${esc(code.name)}</div>${L.fmtPeriod(code) ? `<div class="sub">${L.fmtPeriod(code)}</div>` : ''}</th>
+        <td class="plan-label">予定</td>${cells((d) => cell('data-pkey', order, d, code, '予定', L.getWork(db, d, order, 'plan')))}
+        <td class="num" data-plan-row="${esc(order)}"></td><td></td></tr>`;
+      prev = order;
+      return `${head}<tr class="work-row"><th></th>
         <td class="name" title="${esc(proc.name)}"><b>${esc(proc.code)}</b> <span class="sub">${esc(proc.name)}</span></td>
-        ${cells((d) => {
-          const out = !L.inPeriod(code, d), other = L.getWork(db, d, k, mode === 'work' ? 'plan' : 'work');
-          return `<input data-key="${esc(k)}" data-date="${d}" class="${out ? 'out' : ''}" ${out ? `title="期間外（${L.fmtPeriod(code)}）"` : ''} value="${esc(hours(L.getWork(db, d, k, mode)))}" aria-label="${md(d)} ${esc(code.code)} ${esc(proc.code)} ${KIND[mode]}" autocomplete="off">
-            ${other ? `<div class="other ${out ? 'bad' : ''}">${mode === 'work' ? '予定' : '実績'} ${hours(other)}</div>` : ''}`;
-        })}
+        ${cells((d) => cell('data-key', k, d, code, `${esc(proc.code)} 実績`, L.getWork(db, d, k)))}
         <td class="num" data-row="${esc(k)}"></td>
-        <td><button class="plain" data-act="row-del" data-key="${esc(k)}" aria-label="${esc(code.code)} ${esc(proc.code)} の行を外す" title="この行を外す">×</button></td></tr>`;
+        <td>${L.plannedInWeek(db, monday, k) ? '' : `<button class="plain" data-act="row-del" data-key="${esc(k)}" aria-label="${esc(code.code)} ${esc(proc.code)} の行を外す" title="この行を外す">×</button>`}</td></tr>`;
     }).join('');
     const empty = `<tr><td colspan="11" class="empty">${db.codes.length
       ? `<p>この週に計上する工数コードがまだありません。</p>${L.previousRows(db, monday).length ? '<button data-act="row-copy">直近の週と同じ行を使う</button>' : ''}<button class="primary" data-act="row-add">行を追加</button>`
@@ -175,20 +176,30 @@
         <button data-act="stamp" data-kind="start">いま出勤</button>
         <button data-act="stamp" data-kind="end">いま退勤</button>
       </div>
-      <div class="sheet"><table class="week ${mode === 'plan' ? 'planning' : ''}">
+      <div class="sheet"><table class="week">
         <colgroup><col class="c-code"><col class="c-proc">${'<col>'.repeat(7)}<col class="c-sum"><col class="c-del"></colgroup>
         <thead><tr><th colspan="2">勤怠</th>${dates.map((d) => `<th class="${dayClass(d)}"><span class="day">${md(d)} ${wd(d)}</span>
           <button class="plain kind" data-act="holiday" data-date="${d}" title="平日と休日を切り替える">${L.isHoliday(db, d) ? '休日' : '平日'}</button></th>`).join('')}<th class="num">週計</th><th></th></tr></thead>
-        <tbody>${input('start', '出勤', L.fmtTime)}${input('end', '退勤', L.fmtTime)}${input('break', '休憩（分）', (v) => v)}
+        <tbody>${input('place', '勤務場所', (v) => v || '', 'class="place" list="places" maxlength="100"')}${input('start', '出勤', L.fmtTime)}${input('end', '退勤', L.fmtTime)}${input('break', '休憩（分）', (v) => v)}
           ${computed('work', '勤務時間')}${computed('overtime', '残業時間')}</tbody>
-        <tbody><tr class="band"><th colspan="11">工数 <span class="seg" role="group" aria-label="入力する工数">${['work', 'plan'].map((m) =>
-          `<button data-act="mode" data-mode="${m}" aria-pressed="${mode === m}">${KIND[m]}を入力</button>`).join('')}</span></th></tr>${body || empty}</tbody>
+        <tbody><tr class="band"><th colspan="11">工数</th></tr>${body || empty}</tbody>
         <tfoot>${computed('plan', '予定計')}${computed('alloc', '実績計')}${computed('diff', '未計上')}</tfoot>
       </table></div>
+      <datalist id="places">${L.places(db).map((p) => `<option value="${esc(p)}"></option>`).join('')}</datalist>
       <div id="period"></div>
       ${rows.length ? `<div class="bar" style="margin-top:12px"><button data-act="row-add">行を追加</button></div>` : ''}
-      <p class="hint">時刻は 9:00 や 900、翌日にまたぐ退勤は 25:30。工数は 1.5、1:30、90分 のどれでも入力でき、= を入れるとその日の残り（実績は未計上分、予定は所定時間までの分）が入ります。Enter と ↑↓ で上下に移動します。</p>`;
+      <p class="hint">予定はオーダーごと、実績は工程ごとに入力します。月の合計から予定を割り振るときは「予定作成」を使ってください。</p>
+      <p class="hint">時刻は 9:00 や 900、翌日にまたぐ退勤は 25:30。工数は 1.5、1:30、90分 のどれでも入力でき、= を入れるとその日の残り（実績は未計上分、予定は所定時間と月の予定の残りまで）が入ります。Enter と ↑↓ で上下に移動します。</p>`;
     recalc();
+  }
+
+  function markOut() { // 期間外の欄に値があれば赤くする
+    main.querySelectorAll('input.out').forEach((el) => {
+      const { date, key, pkey } = el.dataset;
+      const bad = !!L.getWork(db, date, key || pkey, key ? 'work' : 'plan');
+      el.classList.toggle('err', bad);
+      el.setAttribute('aria-invalid', bad);
+    });
   }
 
   function recalc() { // 入力欄はそのままに、計算結果だけ書き換える
@@ -215,40 +226,45 @@
     const t = L.totals(db, dates);
     for (const id of ['work', 'overtime', 'plan', 'alloc', 'diff']) $(`[data-sum="${id}"]`, main).textContent = t[id] ? hours(t[id]) : '';
     main.querySelectorAll('[data-row]').forEach((el) => {
-      const s = dates.reduce((a, d) => a + (L.getWork(db, d, el.dataset.row, mode) || 0), 0);
+      const s = dates.reduce((a, d) => a + (L.getWork(db, d, el.dataset.row) || 0), 0);
       el.textContent = s ? hours(s) : '';
     });
-    main.querySelectorAll('input.out').forEach((el) => {
-      const bad = !!L.getWork(db, el.dataset.date, el.dataset.key, mode);
-      el.classList.toggle('err', bad);
-      el.setAttribute('aria-invalid', bad);
+    main.querySelectorAll('[data-plan-row]').forEach((el) => {
+      const s = dates.reduce((a, d) => a + (L.getWork(db, d, el.dataset.planRow, 'plan') || 0), 0);
+      el.textContent = s ? hours(s) : '';
     });
+    markOut();
     $('#period').innerHTML = periodErrorHtml(dates);
   }
 
   function commit(el) {
     const { date, field, key } = el.dataset;
     if (key) {
-      const old = L.getWork(db, date, key, mode);
+      const old = L.getWork(db, date, key);
       let v;
       if (L.clean(el.value) === '=') {
         const c = L.calcDay(db, date);
-        if (mode === 'plan') c.diff = L.planRoom(db, date);
         v = c.diff == null ? undefined : c.diff + (old || 0);
         if (c.diff == null) toast('先に出勤と退勤を入力してください');
-        else if (v <= 0) { v = undefined; toast(mode === 'plan' ? 'この日の予定は所定時間に達しています' : 'この日の未計上はありません'); }
+        else if (v <= 0) { v = undefined; toast('この日の未計上はありません'); }
       } else {
         v = L.parseHours(el.value);
         if (v === undefined) toast(`「${el.value}」は工数として読めないため、元に戻しました（1日24時間まで）`);
       }
       if (v !== undefined) {
-        L.setWork(db, date, key, v, mode);
+        L.setWork(db, date, key, v);
         keepRow(key);
         save();
-        const err = v && L.periodErrors(db, [date]).find((e) => e.key === key && e.kind === mode);
+        const err = v && L.periodErrors(db, [date]).find((e) => e.key === key && e.kind === 'work');
         if (err) toast(periodErrorText(err));
       }
-      el.value = hours(L.getWork(db, date, key, mode));
+      el.value = hours(L.getWork(db, date, key));
+    } else if (field === 'place') {
+      L.setField(db, date, 'place', el.value.trim() || null);
+      save();
+      el.value = (db.days[date] || {}).place || '';
+      el.title = el.value;
+      $('#places').innerHTML = L.places(db).map((p) => `<option value="${esc(p)}"></option>`).join('');
     } else {
       const v = field === 'break' ? L.parseBreak(el.value) : L.parseTime(el.value);
       if (v === undefined) toast(`「${el.value}」は${field === 'break' ? '休憩の分数' : '時刻'}として読めないため、元に戻しました`);
@@ -266,17 +282,17 @@
     if (!w.includes(key)) w.push(key);
   }
 
-  function pickRows({ dates, label, rows, add }) {
+  function pickRows({ dates, label, rows, add, byOrder }) {
     const list = (q) => {
       const words = L.clean(q).toLowerCase().split(/\s+/).filter(Boolean);
       const shown = rows();
       const hit = db.codes.filter((c) => c.active && words.every((w) => `${c.code} ${c.name}`.normalize('NFKC').toLowerCase().includes(w)));
-      return hit.map((c) => `<div><span class="code">${esc(c.code)}</span> ${esc(c.name)} <span class="sub">${L.fmtPeriod(c)}</span>${L.overlaps(c, dates) ? '' : ` <span class="bad">${label}は期間外</span>`}<br>${c.procs.map((p) => {
+      return hit.map((c) => `<div><span class="code">${esc(c.code)}</span> ${esc(c.name)} <span class="sub">${L.fmtPeriod(c)}</span>${L.overlaps(c, dates) ? '' : ` <span class="bad">${label}は期間外</span>`}<br>${(byOrder ? [{ id: '', code: 'このオーダーを追加', name: '' }] : c.procs).map((p) => {
         const k = `${c.id}/${p.id}`, on = shown.includes(k);
-        return `<button data-pick="${esc(k)}" aria-pressed="${on}" ${on ? 'disabled' : ''}>${esc(p.code)} ${esc(p.name)}${on ? '（追加済み）' : ''}</button>`;
+        return `<button data-pick="${esc(k)}" aria-pressed="${on}" ${on ? 'disabled' : ''}>${on && byOrder ? '追加済み' : `${esc(p.code)} ${esc(p.name)}${on ? '（追加済み）' : ''}`}</button>`;
       }).join('')}</div>`).join('') || '<div class="sub">該当する有効な工数コードがありません。</div>';
     };
-    dialog.innerHTML = `<h2>行を追加</h2><input class="search" placeholder="コードか名称で絞り込み" aria-label="コードか名称で絞り込み">
+    dialog.innerHTML = `<h2>${byOrder ? 'オーダーを追加' : '行を追加'}</h2><input class="search" placeholder="コードか名称で絞り込み" aria-label="コードか名称で絞り込み">
       <div class="pick">${list('')}</div><div class="actions"><button class="primary" value="ok">閉じる</button></div>`;
     const q = $('.search', dialog), box = $('.pick', dialog);
     q.oninput = () => { box.innerHTML = list(q.value); };
@@ -295,14 +311,10 @@
 
   function planView() {
     const dates = L.monthDates(month), rows = L.monthRows(db, month);
-    let prev = null;
     const body = rows.map((k) => {
-      const { code, proc } = L.lookup(db, k);
-      const head = code.id === prev ? '' : `<tr class="code-row"><th class="s1" colspan="4"><span class="code">${esc(code.code)}</span> ${esc(code.name)}
-        <div class="sub">${L.fmtPeriod(code)}</div><div class="sub" data-budget="${esc(code.id)}"></div></th>${dates.map((d) => `<td class="${dayClass(d)}"></td>`).join('')}</tr>`;
-      prev = code.id;
-      const name = `${esc(code.code)} ${esc(proc.code)}`;
-      return `${head}<tr class="work-row"><th class="s1 name"><b>${esc(proc.code)}</b> <span class="sub">${esc(proc.name)}</span></th>
+      const { code } = L.lookup(db, k), name = esc(code.code);
+      return `<tr class="plan-row"><th class="s1"><div class="code">${name}</div><div class="sub name" title="${esc(code.name)}">${esc(code.name)}</div>
+        ${L.fmtPeriod(code) ? `<div class="sub">${L.fmtPeriod(code)}</div>` : ''}<div class="sub" data-budget="${esc(code.id)}"></div></th>
         <td class="s2"><input data-target="${esc(k)}" value="${esc(hours(L.monthTarget(db, month, k) || null))}" aria-label="${name} 月の予定" autocomplete="off"></td>
         <td class="s3 num" data-left="${esc(k)}"></td>
         <td class="s4"><button data-act="alloc" data-key="${esc(k)}" aria-label="${name} を割り振る">割り振る</button><button class="plain" data-act="alloc-clear" data-key="${esc(k)}" aria-label="${name} の各日の予定を消す">クリア</button><button class="plain" data-act="plan-del" data-key="${esc(k)}" aria-label="${name} の行を外す" title="この行を外す">×</button></td>
@@ -312,21 +324,21 @@
         }).join('')}</tr>`;
     }).join('');
     const canCopy = L.previousMonthRows(db, month).some((k) => !rows.includes(k));
-    const copy = canCopy ? '<button data-act="plan-copy">前の月と同じ行を使う</button>' : '';
+    const copy = canCopy ? '<button data-act="plan-copy">前の月と同じオーダーを使う</button>' : '';
     main.innerHTML = `
       <div class="bar"><h2>${+month.slice(0, 4)}年${+month.slice(5)}月の予定</h2>
         <button data-act="month" data-n="-1" aria-label="前の月">←</button><button data-act="month" data-n="0">今月</button><button data-act="month" data-n="1" aria-label="次の月">→</button>
         ${isCurrentMonth() ? `<label class="check push" style="margin-bottom:0"><input type="checkbox" id="from-today" ${fromToday ? 'checked' : ''}>今日以降だけを割り振り・クリアの対象にする</label>` : ''}</div>
       <dl class="figures" id="plan-figures"></dl>
-      ${rows.length ? `<div class="sheet"><table class="week plan-table planning" style="width:${404 + dates.length * 46}px">
-        <colgroup><col style="width:112px"><col style="width:70px"><col style="width:62px"><col style="width:160px">${'<col style="width:46px">'.repeat(dates.length)}</colgroup>
-        <thead><tr><th class="s1">工程</th><th class="s2">月の予定</th><th class="s3">残り</th><th class="s4">各日への割り振り</th>${dates.map((d) => `<th class="${dayClass(d)}"><span class="day">${+d.slice(8)}</span><button class="plain" data-act="holiday" data-date="${d}" aria-label="${md(d)} は${L.isHoliday(db, d) ? '休日' : '平日'}。切り替える" title="平日と休日を切り替える">${wd(d)}</button></th>`).join('')}</tr></thead>
+      ${rows.length ? `<div class="sheet"><table class="week plan-table" style="width:${492 + dates.length * 46}px">
+        <colgroup><col style="width:200px"><col style="width:70px"><col style="width:62px"><col style="width:160px">${'<col style="width:46px">'.repeat(dates.length)}</colgroup>
+        <thead><tr><th class="s1">オーダー</th><th class="s2">月の予定</th><th class="s3">残り</th><th class="s4">各日への割り振り</th>${dates.map((d) => `<th class="${dayClass(d)}"><span class="day">${+d.slice(8)}</span><button class="plain" data-act="holiday" data-date="${d}" aria-label="${md(d)} は${L.isHoliday(db, d) ? '休日' : '平日'}。切り替える" title="平日と休日を切り替える">${wd(d)}</button></th>`).join('')}</tr></thead>
         <tbody>${body}</tbody>
         <tfoot><tr><th class="s1">合計</th><td class="s2 num" data-total="target"></td><td class="s3 num" data-total="left"></td><td class="s4"></td>${dates.map((d) => `<td class="num ${dayClass(d)}" data-plan-day="${d}"></td>`).join('')}</tr></tfoot>
       </table></div>
       <div id="period"></div>
-      <div class="bar" style="margin-top:12px"><button data-act="plan-add">行を追加</button>${copy}<button class="primary push" data-act="alloc-all">すべての残りを割り振る</button></div>`
-      : `<div class="sheet empty">${db.codes.length ? `<p>この月の予定はまだありません。</p>${copy}<button class="primary" data-act="plan-add">行を追加</button>`
+      <div class="bar" style="margin-top:12px"><button data-act="plan-add">オーダーを追加</button>${copy}<button class="primary push" data-act="alloc-all">すべての残りを割り振る</button></div>`
+      : `<div class="sheet empty">${db.codes.length ? `<p>この月の予定はまだありません。</p>${copy}<button class="primary" data-act="plan-add">オーダーを追加</button>`
         : '<p>最初に、計上先の工数コードを登録してください。</p><button class="primary" data-act="code-new">工数コードを登録</button>'}</div>`}
       <p class="hint">「月の予定」に合計時間を入れて「割り振る」を押すと、残りの時間が、予定が空欄の平日へ15分単位で均等に入ります。期間外の日と、所定時間まで予定が埋まった日には入りません。祝日や休暇の日は、割り振る前に日付の下の曜日を押して休日に切り替えてください。先に決まっている日を手で入れておくと、その残りだけが割り振られます。</p>`;
     planRecalc();
@@ -347,8 +359,9 @@
     }
     main.querySelectorAll('[data-budget]').forEach((el) => {
       const b = L.budgetOf(db, db.codes.find((c) => c.id === el.dataset.budget) || { id: el.dataset.budget });
-      el.innerHTML = b.budget == null ? '全体の予定工数は未設定'
-        : `全体 ${hours(b.budget)} ／ 予定済み ${hours(b.planned)} ／ ${b.unplanned < 0 ? `<b class="bad">全体を ${hours(-b.unplanned)} 超過</b>` : `未予定 ${hours(b.unplanned)}`}`;
+      el.innerHTML = b.budget == null ? ''
+        : `全体 ${hours(b.budget)} ／ ${b.unplanned < 0 ? `<b class="bad">${hours(-b.unplanned)} 超過</b>` : `未予定 ${hours(b.unplanned)}`}`;
+      el.title = b.budget == null ? '' : `全体の予定工数 ${hours(b.budget)}、全月分の予定 ${hours(b.planned)}`;
     });
     const workdays = dates.filter((d) => !L.isHoliday(db, d)).length;
     const unit = db.settings.format === 'hm' ? '' : '<small>時間</small>';
@@ -364,27 +377,24 @@
       el.classList.toggle('bad', !!p && room < 0);
       el.title = p && room < 0 ? (L.isHoliday(db, d) ? '休日に予定が入っています' : '所定時間を超えています') : '';
     }
-    main.querySelectorAll('input.out').forEach((el) => {
-      const bad = !!L.getWork(db, el.dataset.date, el.dataset.pkey, 'plan');
-      el.classList.toggle('err', bad);
-      el.setAttribute('aria-invalid', bad);
-    });
+    markOut();
     $('#period').innerHTML = periodErrorHtml(dates, true);
   }
 
   function planCommit(el) {
-    const { target, pkey, date } = el.dataset;
+    const { target, pkey, date } = el.dataset, inWeek = main.dataset.view === 'week';
     if (target) {
       const v = L.parseHours(el.value, L.MAX_TOTAL);
       if (v === undefined) toast(`「${el.value}」は時間として読めないため、元に戻しました`);
       else { L.setMonthTarget(db, month, target, v); save(); }
       el.value = hours(L.monthTarget(db, month, target) || null);
     } else {
+      const ym = date.slice(0, 7);
       const old = L.getWork(db, date, pkey, 'plan') || 0;
       let v;
       if (L.clean(el.value) === '=') {
-        const t = L.monthTarget(db, month, pkey);
-        const room = Math.min(L.planRoom(db, date), t ? t - L.allocated(db, month, pkey) : Infinity) + old;
+        const t = L.monthTarget(db, ym, pkey);
+        const room = Math.min(L.planRoom(db, date), t ? t - L.allocated(db, ym, pkey) : Infinity) + old;
         if (room > 0) v = room;
         else toast('この日に入れられる残りはありません');
       } else {
@@ -393,15 +403,18 @@
       }
       if (v !== undefined) {
         // 日の予定を消しても行が残るよう、月の行として覚えておく
-        L.setMonthTarget(db, month, pkey, L.monthTarget(db, month, pkey));
+        L.setMonthTarget(db, ym, pkey, L.monthTarget(db, ym, pkey));
         L.setWork(db, date, pkey, v, 'plan');
+        // 週の表では、予定を消しても実績の行が消えないようにする
+        if (inWeek) main.querySelectorAll('[data-row]').forEach((x) => { if (L.orderKey(x.dataset.row) === pkey) keepRow(x.dataset.row); });
         save();
         const err = v && L.periodErrors(db, [date]).find((e) => e.key === pkey && e.kind === 'plan');
         if (err) toast(periodErrorText(err));
       }
       el.value = hours(L.getWork(db, date, pkey, 'plan'));
     }
-    planRecalc();
+    if (inWeek) recalc();
+    else planRecalc();
   }
 
   function allocate(keys) {
@@ -438,14 +451,14 @@
       ${periodErrorHtml(dates, true)}
       <div class="bar"><h3>工数コード別</h3><button class="push" data-act="csv-work" ${groups.length ? '' : 'disabled'}>工数明細をCSVで保存</button></div>
       <div class="sheet"><table><thead><tr><th>工数コード</th><th>名称</th><th>工程</th><th class="num">予定</th><th class="num">実績</th><th class="num">実績−予定</th><th class="num">実績の割合</th></tr></thead><tbody>
-      ${groups.map((g) => g.procs.map((p, i) => `<tr><td class="code">${i ? '' : esc(g.code.code)}</td><td>${i ? '' : esc(g.code.name)}</td><td><b>${esc(p.proc.code)}</b> <span class="sub">${esc(p.proc.name)}</span></td><td class="num">${p.plan ? hours(p.plan) : ''}</td><td class="num">${hours(p.min)}</td><td class="num">${gap(p.min, p.plan)}</td><td class="num">${pct(p.min)}</td></tr>`).join('')
-        + (g.procs.length > 1 ? `<tr class="total"><td></td><td></td><td>小計</td><td class="num">${g.plan ? hours(g.plan) : ''}</td><td class="num">${hours(g.total)}</td><td class="num">${gap(g.total, g.plan)}</td><td class="num">${pct(g.total)}</td></tr>` : '')).join('')
+      ${groups.map((g) => `<tr class="total"><td class="code">${esc(g.code.code)}</td><td>${esc(g.code.name)}</td><td></td><td class="num">${g.plan ? hours(g.plan) : ''}</td><td class="num">${hours(g.total)}</td><td class="num">${gap(g.total, g.plan)}</td><td class="num">${pct(g.total)}</td></tr>`
+        + g.procs.map((p) => `<tr><td></td><td></td><td><b>${esc(p.proc.code)}</b> <span class="sub">${esc(p.proc.name)}</span></td><td></td><td class="num">${hours(p.min)}</td><td></td><td class="num">${pct(p.min)}</td></tr>`).join('')).join('')
         || '<tr><td colspan="7" class="empty">この月の工数はまだありません。</td></tr>'}</tbody></table></div>
       <div class="bar section"><h3>日別の勤怠</h3><button class="push" data-act="csv-att">勤怠をCSVで保存</button></div>
-      <div class="sheet"><table class="month-day"><thead><tr><th>日付</th><th>区分</th><th class="num">出勤</th><th class="num">退勤</th><th class="num">休憩（分）</th><th class="num">勤務時間</th><th class="num">残業時間</th><th class="num">予定計</th><th class="num">実績計</th><th class="num">未計上</th></tr></thead><tbody>
+      <div class="sheet"><table class="month-day"><thead><tr><th>日付</th><th>区分</th><th>勤務場所</th><th class="num">出勤</th><th class="num">退勤</th><th class="num">休憩（分）</th><th class="num">勤務時間</th><th class="num">残業時間</th><th class="num">予定計</th><th class="num">実績計</th><th class="num">未計上</th></tr></thead><tbody>
       ${dates.map((d) => {
         const day = db.days[d] || {}, c = L.calcDay(db, d);
-        return `<tr class="${dayClass(d)}"><td><button class="plain" data-act="goto" data-date="${d}" title="この週の入力を開く">${md(d)}（${wd(d)}）</button></td><td>${L.isHoliday(db, d) ? '休日' : '平日'}</td>
+        return `<tr class="${dayClass(d)}"><td><button class="plain" data-act="goto" data-date="${d}" title="この週の入力を開く">${md(d)}（${wd(d)}）</button></td><td>${L.isHoliday(db, d) ? '休日' : '平日'}</td><td class="place-cell" title="${esc(day.place)}">${esc(day.place)}</td>
           <td class="num">${L.fmtTime(day.start)}</td><td class="num">${L.fmtTime(day.end)}</td><td class="num">${day.break ?? ''}</td>
           <td class="num">${c.error ? `<span class="bad" title="${esc(c.error)}">要確認</span>` : hours(c.work)}</td><td class="num">${c.overtime ? hours(c.overtime) : ''}</td>
           <td class="num">${c.plan ? hours(c.plan) : ''}</td><td class="num">${c.alloc ? hours(c.alloc) : ''}</td><td class="num ${c.diff < 0 ? 'bad' : c.diff > 0 ? 'warn' : ''}">${hours(c.diff)}</td></tr>`;
@@ -606,40 +619,39 @@
   const actions = {
     week: (b) => { monday = +b.dataset.n ? L.addDays(monday, +b.dataset.n) : L.mondayOf(today()); render(); },
     month: (b) => { month = +b.dataset.n ? L.addMonths(month, +b.dataset.n) : today().slice(0, 7); render(); },
-    mode: (b) => { mode = b.dataset.mode; render(); $(`[data-act=mode][data-mode=${mode}]`, main).focus(); },
-    goto: (b) => { monday = L.mondayOf(b.dataset.date); mode = b.dataset.mode || 'work'; location.hash = 'week'; },
+    goto: (b) => { monday = L.mondayOf(b.dataset.date); location.hash = 'week'; },
     holiday: (b) => { L.setField(db, b.dataset.date, 'holiday', !L.isHoliday(db, b.dataset.date)); save(); render(); },
     'row-add': () => pickRows({ dates: L.weekDates(monday), label: 'この週', rows: () => L.weekRows(db, monday), add: keepRow }),
     'row-copy': () => { L.previousRows(db, monday).forEach(keepRow); save(); render(); },
     'row-del': async (b) => {
       const key = b.dataset.key;
-      const dates = L.weekDates(monday).filter((d) => L.getWork(db, d, key) || L.getWork(db, d, key, 'plan'));
+      const dates = L.weekDates(monday).filter((d) => L.getWork(db, d, key));
       const { code, proc } = L.lookup(db, key);
-      if (dates.length && !(await ask('行を外す', `${code.code} ${proc.code} には、この週の工数が${dates.length}日分入っています。実績と予定の両方が消えます。`, '工数を消して外す'))) return;
-      dates.forEach((d) => ['work', 'plan'].forEach((kind) => L.setWork(db, d, key, null, kind)));
+      if (dates.length && !(await ask('行を外す', `${code.code} ${proc.code} には、この週の実績が${dates.length}日分入っています。入力した実績も消えます。`, '工数を消して外す'))) return;
+      dates.forEach((d) => L.setWork(db, d, key, null));
       db.weeks[monday] = (db.weeks[monday] || []).filter((k) => k !== key);
       save(); render();
     },
-    'plan-add': () => pickRows({ dates: L.monthDates(month), label: 'この月', rows: () => L.monthRows(db, month), add: (k) => L.setMonthTarget(db, month, k, 0) }),
+    'plan-add': () => pickRows({ byOrder: true, dates: L.monthDates(month), label: 'この月', rows: () => L.monthRows(db, month), add: (k) => L.setMonthTarget(db, month, k, 0) }),
     'plan-copy': () => {
       const now = L.monthRows(db, month);
       L.previousMonthRows(db, month).filter((k) => !now.includes(k)).forEach((k) => L.setMonthTarget(db, month, k, 0));
       save(); render();
     },
     'plan-del': async (b) => {
-      const key = b.dataset.key, { code, proc } = L.lookup(db, key);
+      const key = b.dataset.key, { code } = L.lookup(db, key);
       if ((L.monthTarget(db, month, key) || L.allocated(db, month, key))
-        && !(await ask('行を外す', `${code.code} ${proc.code} の、この月の予定と各日の予定が消えます。実績は残ります。`, '予定を消して外す'))) return;
+        && !(await ask('行を外す', `${code.code} の、この月の予定と各日の予定が消えます。実績は残ります。`, '予定を消して外す'))) return;
       L.removeMonthRow(db, month, key);
       save(); render();
     },
     alloc: (b) => allocate([b.dataset.key]),
     'alloc-all': () => allocate(L.byFewestDays(db, month, L.monthRows(db, month))),
     'alloc-clear': async (b) => {
-      const key = b.dataset.key, { code, proc } = L.lookup(db, key), from = planFrom();
+      const key = b.dataset.key, { code } = L.lookup(db, key), from = planFrom();
       const dates = L.monthDates(month).filter((d) => d >= from && L.getWork(db, d, key, 'plan'));
       if (!dates.length) return toast('消す予定がありません');
-      if (!(await ask('各日の予定をクリア', `${code.code} ${proc.code} の${from ? '今日以降の' : 'この月の'}予定（${dates.length}日分）を消します。月の予定と実績は残ります。`, 'クリア'))) return;
+      if (!(await ask('各日の予定をクリア', `${code.code} の${from ? '今日以降の' : 'この月の'}予定（${dates.length}日分）を消します。月の予定と実績は残ります。`, 'クリア'))) return;
       L.setMonthTarget(db, month, key, L.monthTarget(db, month, key));
       dates.forEach((d) => L.setWork(db, d, key, null, 'plan'));
       save(); render();

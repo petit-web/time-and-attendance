@@ -92,17 +92,14 @@ thead th { color: var(--muted); font-size: 13px; }
 .empty button { margin: 0 4px; color: var(--ink); }
 .empty button.primary { color: var(--on-accent); }
 
-.other { color: var(--muted); font-size: 12px; text-align: right; padding: 1px 5px 0; white-space: nowrap; }
-.other.bad { color: var(--bad); }
 .week input.out { background: repeating-linear-gradient(135deg, var(--line) 0 1px, transparent 1px 6px); }
 .week input.err { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); font-weight: 600; }
-.seg { display: inline-flex; margin-left: 12px; }
-.seg button { font-weight: 400; font-size: 13px; padding: 4px 12px; border-radius: 0; }
-.seg button:first-child { border-radius: 6px 0 0 6px; }
-.seg button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
-.seg button[aria-pressed=true] { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
-.planning .seg button[aria-pressed=true] { background: var(--plan); border-color: var(--plan); }
-.planning .work-row input:not(.out) { background: var(--plan-soft); }
+.plan-row input:not(.out) { background: var(--plan-soft); }
+.week .plan-row > * { padding-top: 8px; border-bottom-color: transparent; }
+.week .plan-label { color: var(--plan); font-weight: 600; }
+.week td[data-plan-row] { color: var(--plan); }
+.week input.place { text-align: left; font-size: 13px; }
+.place-cell { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .errors { margin: 14px 0; padding: 10px 16px; border: 1px solid var(--bad); border-radius: 8px; background: var(--bad-soft); color: var(--bad); }
 .errors ul { margin: 4px 0 0; padding-left: 20px; }
 .errors button.plain { color: inherit; text-decoration: underline; }
@@ -113,13 +110,13 @@ main.wide { max-width: none; }
 .plan-table th, .plan-table td { padding: 4px 3px; }
 .plan-table td.num { padding-right: 6px; }
 .plan-table .day { font-size: 13px; }
-.plan-table .work-row input { font-size: 13px; padding: 5px 2px; }
+.plan-table .plan-row input { font-size: 13px; padding: 5px 2px; }
 .plan-table button { padding: 3px 8px; font-size: 13px; }
 .plan-table button.plain { padding: 3px 5px; }
 .s1, .s2, .s3, .s4 { position: sticky; z-index: 1; background: var(--surface); }
-.s1 { left: 0; } .s2 { left: 112px; } .s3 { left: 182px; } .s4 { left: 244px; border-right: 1px solid var(--line); white-space: nowrap; }
-.code-row th { padding-top: 12px; border-right: 1px solid var(--line); }
-@media (max-width: 800px) { .s2, .s3, .s4 { position: static; } .code-row .s1 { position: static; } }
+.s1 { left: 0; } .s2 { left: 200px; } .s3 { left: 270px; } .s4 { left: 332px; border-right: 1px solid var(--line); white-space: nowrap; }
+@media (max-width: 1000px) { .s2, .s3, .s4 { position: static; } }
+.week.plan-table .plan-row > * { padding-top: 4px; border-bottom-color: var(--line); }
 
 /* 月 */
 .figures { display: flex; flex-wrap: wrap; gap: 8px 36px; margin: 0 0 18px; }
