@@ -20,6 +20,7 @@
       weeks: {},   // '月曜の日付': ['codeId/procId', ...] その週に表示する行
       monthPlans: {}, // 'YYYY-MM': { 'codeId/procId': その月の予定合計（分）。0 は行だけ追加した状態 }
       lastBackup: null,
+      stamps: {},     // 項目ごとの更新時刻。消した項目の時刻も残し、端末間の統合に使う
     };
   }
 
@@ -426,11 +427,98 @@
           setMonthTarget(db, ym, k, m);
         }
       }
+    if (isObj(raw.stamps))
+      for (const [p, t] of Object.entries(raw.stamps)) if (Number.isSafeInteger(t) && t > 0) db.stamps[p] = t;
     if (typeof raw.lastBackup === 'string') db.lastBackup = raw.lastBackup;
     return db;
   }
 
+  // ---- 端末間の統合 ----
+  // データを「項目の場所 → 値」に分解し、項目ごとに更新時刻の新しいほうを採る。
+  const SEP = '|';
+  function flatten(db) {
+    const m = new Map();
+    const put = (path, v) => { if (v != null) m.set(path.join(SEP), JSON.stringify(v)); };
+    for (const [k, v] of Object.entries(db.settings)) put(['settings', k], v);
+    for (const c of db.codes)
+      put(['codes', c.id], { id: c.id, code: c.code, name: c.name, active: c.active, start: c.start, end: c.end, budget: c.budget,
+        procs: c.procs.map((p) => ({ id: p.id, code: p.code, name: p.name })) });
+    for (const [d, day] of Object.entries(db.days)) {
+      for (const k of ['start', 'end', 'break', 'holiday']) put(['days', d, k], day[k]);
+      for (const kind of ['work', 'plan']) for (const [k, v] of Object.entries(day[kind] || {})) put(['days', d, kind, k], v);
+    }
+    for (const [w, keys] of Object.entries(db.weeks)) for (const k of keys) put(['weeks', w, k], true);
+    for (const [ym, p] of Object.entries(db.monthPlans)) for (const [k, v] of Object.entries(p)) put(['monthPlans', ym, k], v);
+    put(['lastBackup'], db.lastBackup);
+    return m;
+  }
+  function unflatten(map, stamps) {
+    const db = defaultDb();
+    for (const path of [...map.keys()].sort()) { // コードの id は作成順に並ぶので、登録順も保たれる
+      const v = JSON.parse(map.get(path));
+      const [top, a, b, c] = path.split(SEP);
+      if (top === 'settings') db.settings[a] = v;
+      else if (top === 'codes') db.codes.push(v);
+      else if (top === 'days') {
+        const day = db.days[a] || (db.days[a] = {});
+        if (c === undefined) day[b] = v;
+        else (day[b] || (day[b] = {}))[c] = v;
+      } else if (top === 'weeks') (db.weeks[a] || (db.weeks[a] = [])).push(b);
+      else if (top === 'monthPlans') (db.monthPlans[a] || (db.monthPlans[a] = {}))[b] = v;
+      else if (top === 'lastBackup') db.lastBackup = v;
+    }
+    for (const p of Object.keys(stamps).sort()) db.stamps[p] = stamps[p];
+    return db;
+  }
+  // 内容が同じなら必ず同じ文字列になる形
+  const canonical = (db, indent) => JSON.stringify(unflatten(flatten(db), db.stamps), null, indent);
+
+  // before（flatten の結果）から変わった項目に時刻を付け、今の flatten を返す
+  function stampChanges(before, db, now = Date.now()) {
+    const after = flatten(db);
+    for (const p of new Set([...before.keys(), ...after.keys()]))
+      if (before.get(p) !== after.get(p)) db.stamps[p] = Math.max(now, (db.stamps[p] || 0) + 1);
+    return after;
+  }
+  // 時刻を持たない以前のデータ: 初期値と違う項目だけ、初期値より優先されるようにする
+  function ensureStamps(db) {
+    if (!Object.keys(db.stamps).length) stampChanges(flatten(defaultDb()), db, 1);
+    return db;
+  }
+
+  function mergeDb(a, b) {
+    const fa = flatten(a), fb = flatten(b), map = new Map(), stamps = {};
+    for (const p of new Set([...fa.keys(), ...fb.keys(), ...Object.keys(a.stamps), ...Object.keys(b.stamps)])) {
+      const sa = a.stamps[p] || 0, sb = b.stamps[p] || 0, va = fa.get(p), vb = fb.get(p);
+      let v;
+      if (sa !== sb) v = sa > sb ? va : vb;
+      else v = va === undefined ? vb : vb === undefined ? va : va > vb ? va : vb; // どちらの端末でも同じ結果になるように決める
+      if (v !== undefined) map.set(p, v);
+      if (sa || sb) stamps[p] = Math.max(sa, sb);
+    }
+    // 片方で消したコードや工程に、もう片方で工数が入っていたら、コードや工程のほうを復活させる
+    const used = new Set();
+    for (const p of map.keys()) {
+      const [top, , kind, key] = p.split(SEP);
+      if (top === 'days' && key) used.add(key);
+      else if (top === 'monthPlans' && JSON.parse(map.get(p))) used.add(kind);
+    }
+    for (const key of [...used].sort()) {
+      const [cid, pid] = key.split('/'), p = `codes${SEP}${cid}`;
+      const olds = [fa.get(p), fb.get(p)].filter(Boolean).sort().map((x) => JSON.parse(x));
+      const src = olds.find((c) => c.procs.some((x) => x.id === pid));
+      if (!src) continue;
+      const cur = map.has(p) ? JSON.parse(map.get(p)) : { ...src, procs: [] };
+      if (cur.procs.some((x) => x.id === pid)) continue;
+      cur.procs.push(src.procs.find((x) => x.id === pid));
+      map.set(p, JSON.stringify(cur));
+      stamps[p] = (stamps[p] || 0) + 1;
+    }
+    return unflatten(map, stamps);
+  }
+
   const api = {
+    flatten, canonical, stampChanges, ensureStamps, mergeDb,
     WEEKDAYS, defaultDb, ymd, toDate, addDays, mondayOf, weekDates, monthDates, addMonths, clean,
     parseTime, parseHours, parseBreak, fmtTime, fmtHours, isHoliday, calcDay, totals, stampTarget,
     setField, setWork, getWork, inPeriod, overlaps, fmtPeriod, periodErrors, lookup, sortKeys, isUsed, dropRows, weekRows, previousRows, aggregate,

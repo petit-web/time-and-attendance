@@ -238,3 +238,61 @@ test('まとめて割り振るときは期間の短いコードが先', () => {
   Object.assign(db.codes[1], { start: '2026-12-01', end: '2026-12-02' });
   assert.deepEqual(L.byFewestDays(db, '2026-12', ['a/1', 'a/2', 'b/1']), ['b/1', 'a/1', 'a/2']);
 });
+
+// 端末を模した小さな道具: 編集して時刻を付ける
+function edit(db, now, fn) {
+  const before = L.flatten(db);
+  fn(db);
+  L.stampChanges(before, db, now);
+  return db;
+}
+const copy = (db) => L.normalizeDb(JSON.parse(L.canonical(db)));
+const D = '2026-12-23';
+
+test('統合: 別々の端末の入力が両方残り、順番によらず同じ結果になる', () => {
+  const base = L.ensureStamps(sample());
+  const a = edit(copy(base), 100, (d) => { L.setField(d, D, 'start', 540); L.setWork(d, D, 'a/1', 60); });
+  const b = edit(copy(base), 200, (d) => { L.setWork(d, D, 'a/2', 90); L.setMonthTarget(d, '2026-12', 'b/1', 600); });
+  const m = L.mergeDb(a, b);
+  assert.deepEqual(m.days[D], { start: 540, break: 60, work: { 'a/1': 60, 'a/2': 90 } });
+  assert.equal(L.monthTarget(m, '2026-12', 'b/1'), 600);
+  assert.equal(L.canonical(m), L.canonical(L.mergeDb(b, a)));
+  assert.equal(L.canonical(L.mergeDb(m, a)), L.canonical(m), '繰り返しても変わらない');
+  assert.deepEqual(m.codes, base.codes);
+});
+
+test('統合: 同じ項目は新しいほう、削除も伝わる', () => {
+  const base = edit(L.ensureStamps(sample()), 50, (d) => { L.setWork(d, D, 'a/1', 60); L.setWork(d, D, 'a/2', 60); });
+  const a = edit(copy(base), 100, (d) => { L.setWork(d, D, 'a/1', 30); L.setWork(d, D, 'a/2', null); });
+  const b = edit(copy(base), 200, (d) => L.setWork(d, D, 'a/1', 45));
+  const m = L.mergeDb(a, b);
+  assert.deepEqual(m.days[D].work, { 'a/1': 45 });
+  assert.deepEqual(L.mergeDb(m, base).days[D].work, { 'a/1': 45 }, '古いファイルに戻されない');
+});
+
+test('統合: 時計が遅れた端末でも、見えている値への変更は勝つ', () => {
+  const a = edit(L.ensureStamps(sample()), 1000, (d) => L.setWork(d, D, 'a/1', 60));
+  const b = edit(copy(a), 10, (d) => L.setWork(d, D, 'a/1', 90));
+  assert.equal(L.getWork(L.mergeDb(a, b), D, 'a/1'), 90);
+});
+
+test('統合: 新しい端末の初期値は、以前からの設定やデータを消さない', () => {
+  const old = sample();
+  old.settings.stdMinutes = 450;
+  L.setWork(old, D, 'a/1', 60);
+  const m = L.mergeDb(L.defaultDb(), L.ensureStamps(old));
+  assert.equal(m.settings.stdMinutes, 450);
+  assert.equal(L.getWork(m, D, 'a/1'), 60);
+  assert.equal(m.codes.length, 2);
+});
+
+test('統合: 消したコードや工程に別の端末で工数が入っていたら復活する', () => {
+  const base = L.ensureStamps(sample());
+  const a = edit(copy(base), 200, (d) => { d.codes = d.codes.filter((c) => c.id !== 'b'); d.codes[0].procs.shift(); });
+  const b = edit(copy(base), 100, (d) => { L.setWork(d, D, 'b/1', 60); L.setWork(d, D, 'a/1', 30); });
+  const m = L.mergeDb(a, b);
+  assert.equal(L.lookup(m, 'b/1').code.code, 'CD87654321');
+  assert.equal(L.lookup(m, 'a/1').proc.code, 'TR');
+  assert.equal(L.canonical(m), L.canonical(L.mergeDb(b, a)));
+  assert.equal(L.canonical(L.mergeDb(m, a)), L.canonical(m));
+});

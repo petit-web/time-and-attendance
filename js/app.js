@@ -12,6 +12,11 @@
   let month = today().slice(0, 7);
   let fromToday = true; // 今月の割り振りを今日以降に限る
   let mode = 'work'; // 工数欄で入力する対象 work: 実績 / plan: 予定
+  let snapshot;             // 最後に保存した時点の内容。次の保存で変わった項目を見つける
+  let pendingReload = false; // ダイアログを開いている間に、別タブで変更があった
+  let pendingRender = false; // 入力の途中なので、画面の更新を待っている
+  let typing = false;
+  let sync = null;
   let db = load();
 
   // ---- 保存 ----
@@ -19,16 +24,31 @@
     let text = null;
     try {
       text = localStorage.getItem(KEY);
-      return text ? L.normalizeDb(JSON.parse(text)) : L.defaultDb();
+      const d = text ? L.ensureStamps(L.normalizeDb(JSON.parse(text))) : L.defaultDb();
+      snapshot = L.flatten(d);
+      return d;
     } catch (e) {
       // 読めないデータは上書きせずに別名で残す
       if (text) try { localStorage.setItem(`${KEY}-broken-${Date.now()}`, text); } catch (_) { /* 退避できない */ }
       setTimeout(() => ask('保存データを読み込めませんでした',
         `${e.message}\n空の状態で開いています。バックアップがあれば「設定・バックアップ」から復元してください。`, '閉じる', true));
-      return L.defaultDb();
+      const d = L.defaultDb();
+      snapshot = L.flatten(d);
+      return d;
     }
   }
   function save() {
+    snapshot = L.stampChanges(snapshot, db);
+    if (pendingReload) { // 別タブの変更を上書きしないように統合してから保存する
+      pendingReload = false;
+      const mine = db;
+      db = L.mergeDb(load(), mine);
+      snapshot = L.flatten(db);
+    }
+    if (sync) sync.changed();
+    return persist();
+  }
+  function persist() {
     try {
       localStorage.setItem(KEY, JSON.stringify(db));
       return true;
@@ -38,8 +58,35 @@
     }
   }
   window.addEventListener('storage', (e) => { // 別タブでの変更を取り込む
-    if (e.key === KEY) { db = load(); render(); }
+    if (e.key !== KEY) return;
+    if (dialog.open) { pendingReload = true; return; }
+    db = load();
+    softRender();
   });
+
+  // 他の端末やタブの変更を表示する。入力途中の欄があれば、確定するまで待つ
+  function softRender() {
+    if (typing || dialog.open) { pendingRender = true; return; }
+    pendingRender = false;
+    const el = main.contains(document.activeElement) ? document.activeElement : null;
+    const sel = el && (el.id ? `#${el.id}` : Object.entries(el.dataset).map(([k, v]) => `[data-${k}="${CSS.escape(v)}"]`).join(''));
+    render();
+    const again = sel && $(sel, main);
+    if (again) again.focus({ preventScroll: true });
+  }
+  main.addEventListener('input', (e) => { if (e.target.matches('input:not([type=checkbox])')) typing = true; });
+  const settled = () => {
+    typing = false;
+    if (pendingRender) setTimeout(softRender); // 次の欄へフォーカスが移ってから
+  };
+  main.addEventListener('change', settled);
+  main.addEventListener('focusout', settled);
+  dialog.addEventListener('close', () => setTimeout(() => {
+    if (dialog.open) return;
+    if (pendingReload) { pendingReload = false; db = load(); pendingRender = true; }
+    if (pendingRender) softRender();
+    sync.run();
+  }));
 
   let toastTimer;
   function toast(msg) {
@@ -494,8 +541,15 @@
   // ---- 設定・バックアップ ----
   function settingsView() {
     const s = db.settings;
-    main.innerHTML = `<section class="panel"><h2>バックアップ</h2>
-      <p>入力内容はこのブラウザの中だけに保存されています。閲覧データを消去すると失われるため、定期的に書き出してください。</p>
+    const st = sync.state, on = !['off', 'unsupported'].includes(st.kind);
+    main.innerHTML = `<section class="panel"><h2>フォルダへの自動保存</h2>
+      ${st.kind === 'unsupported' ? '<p>このブラウザでは使えません。パソコンの Chrome または Edge で開いてください。</p>' : `
+      <p>選んだフォルダの ${sync.fileName} に、入力のたびに自動で保存します。OneDriveのフォルダを選び、他の端末でも同じフォルダを選ぶと、同じデータを使えます。</p>
+      ${on ? `<p>保存先: <b>${esc(st.folder)}</b><br><span id="sync-detail"></span></p>` : ''}
+      <div class="actions">${on ? '' : '<button class="primary" data-act="sync-choose">フォルダを選ぶ</button>'}
+        ${on ? '<button data-act="sync-choose">フォルダを変更</button><button data-act="sync-off">自動保存をやめる</button>' : ''}</div>`}</section>
+      <section class="panel"><h2>バックアップ</h2>
+      <p>${on ? 'フォルダへの自動保存とは別に、その時点のデータを残しておけます。誤って消したときに戻せます。' : '入力内容はこのブラウザの中だけに保存されています。閲覧データを消去すると失われるため、定期的に書き出してください。'}</p>
       <p class="sub">最後の書き出し: ${db.lastBackup ? esc(db.lastBackup) : 'まだありません'}</p>
       <div class="actions"><button class="primary" data-act="backup">バックアップを書き出す</button><button data-act="restore">バックアップから復元</button></div></section>
       <section class="panel"><h2>設定</h2>
@@ -504,7 +558,28 @@
       <div class="field"><label for="s-format">時間の表示</label><select id="s-format" data-set="format"><option value="decimal">1.5（小数）</option><option value="hm" ${s.format === 'hm' ? 'selected' : ''}>1:30（時:分）</option></select></div>
       <label class="check"><input type="checkbox" data-set="holidayOvertime" ${s.holidayOvertime ? 'checked' : ''}>休日の勤務はすべて残業時間に数える</label>
       <p class="hint">残業時間は、勤務時間のうち所定労働時間を超えた分です。変更すると過去の日も計算し直されます。</p></section>`;
+    showSync(st);
   }
+  function showSync(st) {
+    const time = st.at ? L.fmtTime(st.at.getHours() * 60 + st.at.getMinutes()) : '';
+    const html = {
+      ok: `<span class="ok">フォルダに保存済み ${time}</span>`,
+      saving: '<span class="sub">フォルダに保存中…</span>',
+      permission: '<span class="bad">フォルダへの保存が止まっています</span> <button class="primary" data-sync="resume">保存を再開</button>',
+      error: `<span class="bad" title="${esc(st.message)}">フォルダに保存できません</span> <button data-sync="retry">再試行</button>`,
+    }[st.kind] || '';
+    const box = $('#sync');
+    if (box.innerHTML !== html) box.innerHTML = html;
+    const detail = $('#sync-detail');
+    if (detail) detail.innerHTML = st.kind === 'error' ? `<span class="bad">${esc(st.message)}</span>`
+      : st.kind === 'permission' ? '<span class="bad">ブラウザの許可が必要です。画面右上の「保存を再開」を押してください。</span>' : html;
+  }
+  $('#sync').addEventListener('click', (e) => {
+    const k = e.target.dataset.sync;
+    if (k === 'resume') sync.resume().catch((err) => toast(err.message));
+    else if (k === 'retry') sync.run();
+  });
+
   function changeSetting(el) {
     const k = el.dataset.set;
     const v = el.type === 'checkbox' ? el.checked : k === 'stdMinutes' ? L.parseHours(el.value) : k === 'breakMinutes' ? L.parseBreak(el.value) : el.value;
@@ -520,7 +595,8 @@
     try { next = L.normalizeDb(JSON.parse(await f.text())); }
     catch (e) { return toast(`復元できません: ${e instanceof SyntaxError ? 'JSONファイルとして読めません' : e.message}`); }
     const n = Object.keys(next.days).length;
-    if (!(await ask('バックアップから復元', `${f.name}（工数コード${next.codes.length}件、入力のある日${n}日）で、いまのデータをすべて置き換えます。`, '置き換える'))) return;
+    if (!(await ask('バックアップから復元', `${f.name}（工数コード${next.codes.length}件、入力のある日${n}日）で、いまのデータをすべて置き換えます。${['off', 'unsupported'].includes(sync.state.kind) ? '' : '同じフォルダを使っている他の端末のデータも置き換わります。'}`, '置き換える'))) return;
+    next.stamps = db.stamps; // 置き換えも「いまの変更」として他の端末に伝える
     db = next;
     if (save()) toast('復元しました');
     render();
@@ -590,6 +666,19 @@
       save(); render();
     },
     restore: () => file.click(),
+    'sync-choose': async () => {
+      try {
+        if (await sync.choose()) toast(`「${sync.state.folder}」への自動保存を始めました`);
+      } catch (e) {
+        if (e.name !== 'AbortError') toast(`フォルダを使えません: ${e.message}`); // AbortError は選択の取り消し
+      }
+      render();
+    },
+    'sync-off': async () => {
+      if (!(await ask('自動保存をやめる', 'このブラウザからフォルダへの保存を止めます。フォルダのファイルと、このブラウザのデータは残ります。', '自動保存をやめる'))) return;
+      await sync.disconnect();
+      render();
+    },
   };
   main.addEventListener('click', (e) => {
     const b = e.target.closest('[data-act]');
@@ -630,5 +719,16 @@
     if (same && x) $('.sheet', main).scrollLeft = x;
   }
   window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+  sync = window.createSync({
+    getDb: () => db,
+    busy: () => dialog.open,
+    apply: (merged) => {
+      db = merged;
+      snapshot = L.flatten(db);
+      persist();
+      softRender();
+    },
+    onState: showSync,
+  });
   render();
 })();

@@ -26,6 +26,8 @@ nav { display: flex; flex-wrap: wrap; }
 nav a { padding: 12px 14px; color: var(--muted); text-decoration: none; border-bottom: 2px solid transparent; }
 nav a:hover { color: var(--ink); }
 nav a[aria-current] { color: var(--accent); border-color: var(--accent); font-weight: 600; }
+#sync { margin-left: auto; font-size: 13px; padding: 6px 0; }
+#sync button { margin-left: 6px; padding: 4px 12px; }
 main { padding: 20px 24px 64px; max-width: 1240px; margin: 0 auto; }
 h2 { font-size: 18px; margin: 0; }
 h3 { font-size: 15px; margin: 0; }
