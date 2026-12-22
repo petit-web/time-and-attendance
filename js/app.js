@@ -163,8 +163,8 @@
         <td>${L.plannedInWeek(db, monday, k) ? '' : `<button class="plain" data-act="row-del" data-key="${esc(k)}" aria-label="${esc(code.code)} ${esc(proc.code)} の行を外す" title="この行を外す">×</button>`}</td></tr>`;
     }).join('');
     const empty = `<tr><td colspan="11" class="empty">${db.codes.length
-      ? `<p>この週に計上する工数コードがまだありません。</p>${L.previousRows(db, monday).length ? '<button data-act="row-copy">直近の週と同じ行を使う</button>' : ''}<button class="primary" data-act="row-add">行を追加</button>`
-      : '<p>最初に、計上先の工数コードを登録してください。</p><button class="primary" data-act="code-new">工数コードを登録</button>'}</td></tr>`;
+      ? `<p>この週に計上するオーダーがまだありません。</p>${L.previousRows(db, monday).length ? '<button data-act="row-copy">直近の週と同じ行を使う</button>' : ''}<button class="primary" data-act="row-add">行を追加</button>`
+      : '<p>最初に、計上先のオーダーを登録してください。</p><button class="primary" data-act="code-new">オーダーを登録</button>'}</td></tr>`;
 
     main.innerHTML = `
       <div class="bar">
@@ -290,9 +290,9 @@
       return hit.map((c) => `<div><span class="code">${esc(c.code)}</span> ${esc(c.name)} <span class="sub">${L.fmtPeriod(c)}</span>${L.overlaps(c, dates) ? '' : ` <span class="bad">${label}は期間外</span>`}<br>${(byOrder ? [{ id: '', code: 'このオーダーを追加', name: '' }] : c.procs).map((p) => {
         const k = `${c.id}/${p.id}`, on = shown.includes(k);
         return `<button data-pick="${esc(k)}" aria-pressed="${on}" ${on ? 'disabled' : ''}>${on && byOrder ? '追加済み' : `${esc(p.code)} ${esc(p.name)}${on ? '（追加済み）' : ''}`}</button>`;
-      }).join('')}</div>`).join('') || '<div class="sub">該当する有効な工数コードがありません。</div>';
+      }).join('')}</div>`).join('') || '<div class="sub">該当する有効なオーダーがありません。</div>';
     };
-    dialog.innerHTML = `<h2>${byOrder ? 'オーダーを追加' : '行を追加'}</h2><input class="search" placeholder="コードか名称で絞り込み" aria-label="コードか名称で絞り込み">
+    dialog.innerHTML = `<h2>${byOrder ? 'オーダーを追加' : '行を追加'}</h2><input class="search" placeholder="オーダーかオーダー名で絞り込み" aria-label="オーダーかオーダー名で絞り込み">
       <div class="pick">${list('')}</div><div class="actions"><button class="primary" value="ok">閉じる</button></div>`;
     const q = $('.search', dialog), box = $('.pick', dialog);
     q.oninput = () => { box.innerHTML = list(q.value); };
@@ -339,7 +339,7 @@
       <div id="period"></div>
       <div class="bar" style="margin-top:12px"><button data-act="plan-add">オーダーを追加</button>${copy}<button class="primary push" data-act="alloc-all">すべての残りを割り振る</button></div>`
       : `<div class="sheet empty">${db.codes.length ? `<p>この月の予定はまだありません。</p>${copy}<button class="primary" data-act="plan-add">オーダーを追加</button>`
-        : '<p>最初に、計上先の工数コードを登録してください。</p><button class="primary" data-act="code-new">工数コードを登録</button>'}</div>`}
+        : '<p>最初に、計上先のオーダーを登録してください。</p><button class="primary" data-act="code-new">オーダーを登録</button>'}</div>`}
       <p class="hint">「月の予定」に合計時間を入れて「割り振る」を押すと、残りの時間が、予定が空欄の平日へ15分単位で均等に入ります。期間外の日と、所定時間まで予定が埋まった日には入りません。祝日や休暇の日は、割り振る前に日付の下の曜日を押して休日に切り替えてください。先に決まっている日を手で入れておくと、その残りだけが割り振られます。</p>`;
     planRecalc();
   }
@@ -449,8 +449,8 @@
       ${t.over ? `<p class="bad">工数が勤務時間を超えている日が${t.over}日あります。</p>` : ''}
       ${unplaced ? `<p class="warn">月の予定のうち ${hours(unplaced)} 時間分が、まだ各日に割り振られていません。下の「予定」には含まれていません。</p>` : ''}
       ${periodErrorHtml(dates, true)}
-      <div class="bar"><h3>工数コード別</h3><button class="push" data-act="csv-work" ${groups.length ? '' : 'disabled'}>工数明細をCSVで保存</button></div>
-      <div class="sheet"><table><thead><tr><th>工数コード</th><th>名称</th><th>工程</th><th class="num">予定</th><th class="num">実績</th><th class="num">実績−予定</th><th class="num">実績の割合</th></tr></thead><tbody>
+      <div class="bar"><h3>オーダー別</h3><button class="push" data-act="csv-work" ${groups.length ? '' : 'disabled'}>工数明細をCSVで保存</button></div>
+      <div class="sheet"><table><thead><tr><th>オーダー</th><th>オーダー名</th><th>工程</th><th class="num">予定</th><th class="num">実績</th><th class="num">実績−予定</th><th class="num">実績の割合</th></tr></thead><tbody>
       ${groups.map((g) => `<tr class="total"><td class="code">${esc(g.code.code)}</td><td>${esc(g.code.name)}</td><td></td><td class="num">${g.plan ? hours(g.plan) : ''}</td><td class="num">${hours(g.total)}</td><td class="num">${gap(g.total, g.plan)}</td><td class="num">${pct(g.total)}</td></tr>`
         + g.procs.map((p) => `<tr><td></td><td></td><td><b>${esc(p.proc.code)}</b> <span class="sub">${esc(p.proc.name)}</span></td><td></td><td class="num">${hours(p.min)}</td><td></td><td class="num">${pct(p.min)}</td></tr>`).join('')).join('')
         || '<tr><td colspan="7" class="empty">この月の工数はまだありません。</td></tr>'}</tbody></table></div>
@@ -467,8 +467,8 @@
 
   // ---- 工数マスタ ----
   function masterView() {
-    main.innerHTML = `<div class="bar"><h2>工数マスタ</h2><button class="primary push" data-act="code-new">工数コードを登録</button></div>
-      <div class="sheet"><table><thead><tr><th>工数コード</th><th>名称</th><th>期間</th><th class="num">全体予定</th><th class="num">予定済み</th><th class="num">実績累計</th><th class="num">残り</th><th>工程</th><th>状態</th><th></th></tr></thead><tbody>
+    main.innerHTML = `<div class="bar"><h2>工数マスタ</h2><button class="primary push" data-act="code-new">オーダーを登録</button></div>
+      <div class="sheet"><table><thead><tr><th>オーダー</th><th>オーダー名</th><th>期間</th><th class="num">全体予定</th><th class="num">予定済み</th><th class="num">実績累計</th><th class="num">残り</th><th>工程</th><th>状態</th><th></th></tr></thead><tbody>
       ${db.codes.map((c) => ({ c, b: L.budgetOf(db, c) })).map(({ c, b }) => `<tr class="${c.active ? '' : 'inactive'}"><td class="code">${esc(c.code)}</td><td>${esc(c.name)}</td><td>${L.fmtPeriod(c) || '<span class="sub">制限なし</span>'}</td>
         <td class="num">${b.budget == null ? '<span class="sub">未設定</span>' : hours(b.budget)}</td><td class="num ${b.unplanned < 0 ? 'bad' : ''}" ${b.unplanned < 0 ? 'title="全体予定を超えています"' : ''}>${b.planned ? hours(b.planned) : ''}</td>
         <td class="num">${b.actual ? hours(b.actual) : ''}</td><td class="num ${b.rest < 0 ? 'bad' : ''}" ${b.rest < 0 ? 'title="実績が全体予定を超えています"' : ''}>${hours(b.rest)}</td>
@@ -487,9 +487,9 @@
         <button type="button" class="plain" data-del ${used ? 'disabled title="工数が計上されているため削除できません"' : 'title="工程を削除"'} aria-label="工程を削除">×</button></div>`;
     };
     const used = cur && L.isUsed(db, `${cur.id}/`);
-    dialog.innerHTML = `<form><h2>${cur ? '工数コードを編集' : '工数コードを登録'}</h2>
-      <div class="field"><label for="f-code">工数コード</label><input id="f-code" class="code" value="${esc(cur ? cur.code : '')}" autocomplete="off" autofocus></div>
-      <div class="field"><label for="f-name">名称</label><input id="f-name" value="${esc(cur ? cur.name : '')}" autocomplete="off"></div>
+    dialog.innerHTML = `<form><h2>${cur ? 'オーダーを編集' : 'オーダーを登録'}</h2>
+      <div class="field"><label for="f-code">オーダー</label><input id="f-code" class="code" value="${esc(cur ? cur.code : '')}" autocomplete="off" autofocus></div>
+      <div class="field"><label for="f-name">オーダー名</label><input id="f-name" value="${esc(cur ? cur.name : '')}" autocomplete="off"></div>
       <div class="field"><label for="f-start">開始日</label><input type="date" id="f-start" max="9999-12-31" value="${esc((cur && cur.start) || '')}"></div>
       <div class="field"><label for="f-end">終了日</label><input type="date" id="f-end" max="9999-12-31" value="${esc((cur && cur.end) || '')}"></div>
       <p class="hint" style="margin-top:0">空欄にすると、その側の期間は制限しません。</p>
@@ -510,7 +510,7 @@
       } else if ('del' in b.dataset) b.parentElement.remove();
       else if ('cancel' in b.dataset) dialog.close();
       else if ('remove' in b.dataset) {
-        ask('工数コードを削除', `${cur.code} ${cur.name} をマスタから削除します。元に戻せません。`, '削除').then((ok) => {
+        ask('オーダーを削除', `${cur.code} ${cur.name} をマスタから削除します。元に戻せません。`, '削除').then((ok) => {
           if (!ok) return;
           db.codes = db.codes.filter((c) => c.id !== cur.id);
           L.dropRows(db, `${cur.id}/`);
@@ -522,7 +522,7 @@
       e.preventDefault();
       const fail = (m) => { $('.error', dialog).textContent = m; };
       const code = L.clean($('#f-code').value);
-      if (!code) return fail('工数コードを入力してください');
+      if (!code) return fail('オーダーを入力してください');
       const same = (a, b) => a.toLowerCase() === b.toLowerCase();
       if (db.codes.some((c) => c !== cur && same(c.code, code))) return fail(`${code} はすでに登録されています`);
       if (!$('#f-start').validity.valid || !$('#f-end').validity.valid) return fail('日付が正しくありません');
@@ -608,7 +608,7 @@
     try { next = L.normalizeDb(JSON.parse(await f.text())); }
     catch (e) { return toast(`復元できません: ${e instanceof SyntaxError ? 'JSONファイルとして読めません' : e.message}`); }
     const n = Object.keys(next.days).length;
-    if (!(await ask('バックアップから復元', `${f.name}（工数コード${next.codes.length}件、入力のある日${n}日）で、いまのデータをすべて置き換えます。${['off', 'unsupported'].includes(sync.state.kind) ? '' : '同じフォルダを使っている他の端末のデータも置き換わります。'}`, '置き換える'))) return;
+    if (!(await ask('バックアップから復元', `${f.name}（オーダー${next.codes.length}件、入力のある日${n}日）で、いまのデータをすべて置き換えます。${['off', 'unsupported'].includes(sync.state.kind) ? '' : '同じフォルダを使っている他の端末のデータも置き換わります。'}`, '置き換える'))) return;
     next.stamps = db.stamps; // 置き換えも「いまの変更」として他の端末に伝える
     db = next;
     if (save()) toast('復元しました');

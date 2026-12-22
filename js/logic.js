@@ -17,7 +17,7 @@
       codes: [],   // { id, code, name, active, start, end, budget, procs: [{ id, code, name }] }
                    // start/end: 計上できる期間（空なら制限なし） budget: 全体の予定工数（分、空なら未設定）
       days: {},    // 'YYYY-MM-DD': { start, end, break, holiday, work: { 'codeId/procId': 分 }, plan: { 'codeId/': 分 }, place: '勤務場所' }
-                 // 実績は工程ごと、予定はオーダー（工数コード）ごとに持つ
+                 // 実績は工程ごと、予定はオーダーごとに持つ
       weeks: {},   // '月曜の日付': ['codeId/procId', ...] その週に表示する行
       monthPlans: {}, // 'YYYY-MM': { 'codeId/': その月の予定合計（分）。0 は行だけ追加した状態 }
       lastBackup: null,
@@ -302,13 +302,13 @@
     return { placed, left: Math.max(0, left) };
   }
 
-  // まとめて割り振る順番。使える日が少ないコードを先にして、日が足りなくなるのを防ぐ
+  // まとめて割り振る順番。使える日が少ないオーダーを先にして、日が足りなくなるのを防ぐ
   function byFewestDays(db, ym, keys) {
     const count = (k) => monthDates(ym).filter((d) => !isHoliday(db, d) && inPeriod(lookup(db, k).code, d)).length;
     return keys.map((k) => [k, count(k)]).sort((a, b) => a[1] - b[1]).map((x) => x[0]);
   }
 
-  // コード全体の状況。planned は各月の「月の予定」と「各日の予定の合計」の大きいほうを全月分足したもの
+  // オーダー全体の状況。planned は各月の「月の予定」と「各日の予定の合計」の大きいほうを全月分足したもの
   function budgetOf(db, code) {
     const hit = (k) => k.startsWith(`${code.id}/`);
     const byMonth = new Map(); // '月|key' -> 各日の予定の合計
@@ -362,7 +362,7 @@
     }).join(',')).join('\r\n') + '\r\n';
 
   function workCsv(db, dates) {
-    const rows = [['日付', '曜日', '工数コード', '名称', '工程', '工程名', '時間', '予定時間', '期間チェック']];
+    const rows = [['日付', '曜日', 'オーダー', 'オーダー名', '工程', '工程名', '時間', '予定時間', '期間チェック']];
     for (const d of dates) {
       for (const k of sortKeys(db, dayKeys(db.days[d]))) {
         const { code, proc } = lookup(db, k);
@@ -486,7 +486,7 @@
   }
   function unflatten(map, stamps) {
     const db = defaultDb();
-    for (const path of [...map.keys()].sort()) { // コードの id は作成順に並ぶので、登録順も保たれる
+    for (const path of [...map.keys()].sort()) { // オーダーの id は作成順に並ぶので、登録順も保たれる
       const v = JSON.parse(map.get(path));
       const [top, a, b, c] = path.split(SEP);
       if (top === 'settings') db.settings[a] = v;
@@ -528,7 +528,7 @@
       if (v !== undefined) map.set(p, v);
       if (sa || sb) stamps[p] = Math.max(sa, sb);
     }
-    // 片方で消したコードや工程に、もう片方で工数が入っていたら、コードや工程のほうを復活させる
+    // 片方で消したオーダーや工程に、もう片方で工数が入っていたら、オーダーや工程のほうを復活させる
     const used = new Set();
     for (const p of map.keys()) {
       const [top, , kind, key] = p.split(SEP);

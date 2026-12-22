@@ -85,7 +85,7 @@ test('週と月の境界', () => {
   assert.equal(L.addMonths('2027-01', -1), '2026-12');
 });
 
-test('行の引き継ぎは直近の週から、無効なコードは除く', () => {
+test('行の引き継ぎは直近の週から、無効なオーダーは除く', () => {
   const db = sample();
   L.setWork(db, '2026-12-08', 'b/1', 60);
   L.setWork(db, '2026-12-08', 'a/1', 60);
@@ -149,7 +149,7 @@ test('期間は開始日・終了日の当日を含み、外の実績と予定�
   assert.ok(L.inPeriod(db.codes[0], '2099-01-01') && !L.inPeriod(db.codes[0], '2026-12-09'));
 });
 
-test('期間が終わったコードの行は引き継がない', () => {
+test('期間が終わったオーダーの行は引き継がない', () => {
   const db = sample();
   db.codes[0].end = '2026-12-20';
   L.setWork(db, '2026-12-15', 'a/1', 60);
@@ -233,7 +233,7 @@ test('月の行の追加・引き継ぎ・削除・往復', () => {
   assert.throws(() => L.normalizeDb({ ...db, monthPlans: { '2026-13': {} } }));
 });
 
-test('まとめて割り振るときは期間の短いコードが先', () => {
+test('まとめて割り振るときは期間の短いオーダーが先', () => {
   const db = sample();
   Object.assign(db.codes[1], { start: '2026-12-01', end: '2026-12-02' });
   assert.deepEqual(L.byFewestDays(db, '2026-12', ['a/', 'b/']), ['b/', 'a/']);
@@ -286,7 +286,7 @@ test('統合: 新しい端末の初期値は、以前からの設定やデータ
   assert.equal(m.codes.length, 2);
 });
 
-test('統合: 消したコードや工程に別の端末で工数が入っていたら復活する', () => {
+test('統合: 消したオーダーや工程に別の端末で工数が入っていたら復活する', () => {
   const base = L.ensureStamps(sample());
   const a = edit(copy(base), 200, (d) => { d.codes = d.codes.filter((c) => c.id !== 'b'); d.codes[0].procs.shift(); });
   const b = edit(copy(base), 100, (d) => { L.setWork(d, D, 'b/1', 60); L.setWork(d, D, 'a/1', 30); });
@@ -350,4 +350,8 @@ test('勤務場所の保存・候補・CSV・統合', () => {
   assert.equal(L.totals(db, [D]).incomplete, 0);
   const b = edit(copy(db), 200, (d) => L.setField(d, D, 'place', null));
   assert.equal(L.mergeDb(db, b).days[D], undefined);
+});
+
+test('CSVの見出しはオーダー・オーダー名', () => {
+  assert.match(L.workCsv(sample(), []), /^\ufeff日付,曜日,オーダー,オーダー名,工程,工程名,時間,予定時間,期間チェック\r\n$/);
 });
