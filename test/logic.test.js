@@ -1,0 +1,240 @@
+// 実行: node --test
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const L = require('../js/logic.js');
+
+function sample() {
+  const db = L.defaultDb();
+  db.codes = [
+    { id: 'a', code: 'AB12345678', name: '案件A', active: true, start: null, end: null, budget: null, procs: [{ id: '1', code: 'TR', name: '移動' }, { id: '2', code: 'SN', name: '作業' }] },
+    { id: 'b', code: 'CD87654321', name: '案件,B', active: true, start: null, end: null, budget: null, procs: [{ id: '1', code: 'SN', name: '作業' }] },
+  ];
+  return db;
+}
+
+test('時刻の読み取り', () => {
+  for (const [s, v] of [['9', 540], ['930', 570], ['0930', 570], ['9:30', 570], ['１８：００', 1080], ['25:30', 1530], ['', null],
+    ['9:60', undefined], ['abc', undefined], ['48:00', undefined], ['9.5', undefined]])
+    assert.equal(L.parseTime(s), v, s);
+});
+
+test('工数の読み取り', () => {
+  for (const [s, v] of [['1.5', 90], ['1:30', 90], ['90分', 90], ['90m', 90], ['.25', 15], ['１。５', 90], ['', null], ['0', 0],
+    ['90', undefined], ['-1', undefined], ['1:75', undefined], ['x', undefined]])
+    assert.equal(L.parseHours(s), v, s);
+});
+
+test('表示した小数を読み直しても分がずれない', () => {
+  for (let m = 0; m <= 1440; m++) for (const f of ['decimal', 'hm']) assert.equal(L.parseHours(L.fmtHours(m, f)), m);
+});
+
+test('休憩の読み取り', () => {
+  assert.equal(L.parseBreak('60'), 60);
+  assert.equal(L.parseBreak('1:00'), 60);
+  assert.equal(L.parseBreak('1.5'), undefined);
+  assert.equal(L.parseBreak(''), null);
+});
+
+test('勤務時間・残業・未計上', () => {
+  const db = sample();
+  L.setField(db, '2026-12-23', 'start', 540);
+  assert.equal(db.days['2026-12-23'].break, 60, '休憩が自動で入る');
+  assert.equal(L.calcDay(db, '2026-12-23').work, null);
+  L.setField(db, '2026-12-23', 'end', 1170);
+  L.setWork(db, '2026-12-23', 'a/2', 420);
+  assert.deepEqual(L.calcDay(db, '2026-12-23'), { work: 570, overtime: 90, alloc: 420, plan: 0, diff: 150, error: null });
+});
+
+test('日またぎと入力ミス', () => {
+  const db = sample();
+  db.days['2026-12-23'] = { start: 1320, end: 1530, break: 0 };
+  assert.equal(L.calcDay(db, '2026-12-23').work, 210);
+  db.days['2026-12-23'].end = 60;
+  assert.match(L.calcDay(db, '2026-12-23').error, /出勤より前/);
+  db.days['2026-12-23'] = { start: 540, end: 570, break: 60 };
+  assert.match(L.calcDay(db, '2026-12-23').error, /休憩/);
+});
+
+test('休日は全時間が残業。設定と日ごとの指定で変えられる', () => {
+  const db = sample();
+  const sat = '2026-12-26';
+  db.days[sat] = { start: 540, end: 720 };
+  assert.equal(L.calcDay(db, sat).overtime, 180);
+  db.settings.holidayOvertime = false;
+  assert.equal(L.calcDay(db, sat).overtime, 0);
+  db.settings.holidayOvertime = true;
+  db.days[sat].holiday = false;
+  assert.equal(L.calcDay(db, sat).overtime, 0);
+});
+
+test('0時を過ぎた退勤打刻は前日に付く', () => {
+  const db = sample();
+  const now = new Date(2026, 11, 24, 1, 15);
+  assert.equal(L.stampTarget(db, 'end', now), null);
+  db.days['2026-12-23'] = { start: 540 };
+  assert.deepEqual(L.stampTarget(db, 'end', now), { date: '2026-12-23', min: 1515 });
+  db.days['2026-12-24'] = { start: 0 };
+  assert.deepEqual(L.stampTarget(db, 'end', now), { date: '2026-12-24', min: 75 });
+});
+
+test('週と月の境界', () => {
+  assert.equal(L.mondayOf('2027-01-01'), '2026-12-28');
+  assert.equal(L.mondayOf('2026-12-27'), '2026-12-21');
+  assert.equal(L.monthDates('2028-02').length, 29);
+  assert.equal(L.addMonths('2026-12', 1), '2027-01');
+  assert.equal(L.addMonths('2027-01', -1), '2026-12');
+});
+
+test('行の引き継ぎは直近の週から、無効なコードは除く', () => {
+  const db = sample();
+  L.setWork(db, '2026-12-08', 'b/1', 60);
+  L.setWork(db, '2026-12-08', 'a/1', 60);
+  assert.deepEqual(L.previousRows(db, '2026-12-21'), ['a/1', 'b/1']);
+  db.codes[1].active = false;
+  assert.deepEqual(L.previousRows(db, '2026-12-21'), ['a/1']);
+});
+
+test('空になった日は残らない', () => {
+  const db = sample();
+  L.setWork(db, '2026-12-23', 'a/1', 60);
+  assert.ok(L.isUsed(db, 'a/') && L.isUsed(db, 'a/1') && !L.isUsed(db, 'a/2'));
+  L.setWork(db, '2026-12-23', 'a/1', null);
+  assert.deepEqual(db.days, {});
+});
+
+test('月次集計とCSV', () => {
+  const db = sample();
+  L.setWork(db, '2026-12-01', 'a/1', 30);
+  L.setWork(db, '2026-12-02', 'a/2', 90);
+  L.setWork(db, '2026-12-02', 'b/1', 60);
+  L.setWork(db, '2027-01-01', 'b/1', 60);
+  const dates = L.monthDates('2026-12');
+  assert.deepEqual(L.aggregate(db, dates).map((g) => [g.code.code, g.total]), [['AB12345678', 120], ['CD87654321', 60]]);
+  assert.equal(L.totals(db, dates).incomplete, 2);
+  const csv = L.workCsv(db, dates).split('\r\n');
+  assert.equal(csv[1], '2026-12-01,火,AB12345678,案件A,TR,移動,0.5,,');
+  assert.equal(csv[3], '2026-12-02,水,CD87654321,"案件,B",SN,作業,1,,');
+  assert.equal(L.attendanceCsv(db, dates).trim().split('\r\n').length, 32);
+});
+
+test('バックアップの往復と不正データの拒否', () => {
+  const db = sample();
+  L.setField(db, '2026-12-23', 'start', 540);
+  L.setWork(db, '2026-12-23', 'a/1', 60);
+  db.weeks['2026-12-21'] = ['a/1'];
+  assert.deepEqual(L.normalizeDb(JSON.parse(JSON.stringify(db))), db);
+  for (const bad of [null, [], {}, { version: 2, codes: [], days: {} }, { version: 1, codes: [], days: { x: {} } },
+    { version: 1, codes: [], days: { '2026-12-23': { start: '9:00' } } }, { version: 1, codes: [{ id: 'a' }], days: {} }])
+    assert.throws(() => L.normalizeDb(bad));
+});
+
+test('超過の日があっても、ほかの日の未計上は相殺されない', () => {
+  const db = sample();
+  db.days['2026-12-21'] = { start: 540, end: 1080, break: 60, work: { 'a/2': 600 } };
+  db.days['2026-12-22'] = { start: 540, end: 1080, break: 60, work: { 'a/2': 360 } };
+  const t = L.totals(db, ['2026-12-21', '2026-12-22']);
+  assert.equal(t.diff, 120);
+  assert.equal(t.over, 1);
+});
+
+test('期間は開始日・終了日の当日を含み、外の実績と予定だけがエラー', () => {
+  const db = sample();
+  Object.assign(db.codes[0], { start: '2026-12-10', end: '2026-12-20' });
+  for (const d of ['2026-12-09', '2026-12-10', '2026-12-20', '2026-12-21']) L.setWork(db, d, 'a/1', 60);
+  L.setWork(db, '2026-12-21', 'a/2', 30, 'plan');
+  L.setWork(db, '2026-12-21', 'b/1', 30);
+  assert.deepEqual(L.periodErrors(db, L.monthDates('2026-12')).map((e) => [e.date, e.key, e.kind]),
+    [['2026-12-09', 'a/1', 'work'], ['2026-12-21', 'a/1', 'work'], ['2026-12-21', 'a/2', 'plan']]);
+  db.codes[0].end = null;
+  assert.ok(L.inPeriod(db.codes[0], '2099-01-01') && !L.inPeriod(db.codes[0], '2026-12-09'));
+});
+
+test('期間が終わったコードの行は引き継がない', () => {
+  const db = sample();
+  db.codes[0].end = '2026-12-20';
+  L.setWork(db, '2026-12-15', 'a/1', 60);
+  L.setWork(db, '2026-12-15', 'b/1', 60, 'plan');
+  assert.deepEqual(L.previousRows(db, '2026-12-21'), ['b/1']);
+});
+
+test('予定は実績や未計上に混ざらない', () => {
+  const db = sample();
+  db.days['2026-12-21'] = { start: 540, end: 1080, break: 60 };
+  L.setWork(db, '2026-12-21', 'a/2', 480, 'plan');
+  L.setWork(db, '2026-12-22', 'a/2', 60, 'plan');
+  const t = L.totals(db, L.monthDates('2026-12'));
+  assert.deepEqual([t.plan, t.alloc, t.diff, t.incomplete], [540, 0, 480, 0]);
+  const g = L.aggregate(db, L.monthDates('2026-12'))[0];
+  assert.deepEqual([g.plan, g.total], [540, 0]);
+  assert.ok(L.isUsed(db, 'a/2'));
+  assert.deepEqual(L.normalizeDb(JSON.parse(JSON.stringify(db))), db);
+});
+
+test('期間のない以前のデータも読める', () => {
+  const db = sample();
+  db.codes.forEach((c) => { delete c.start; delete c.end; });
+  assert.equal(L.normalizeDb(db).codes[0].start, null);
+  db.codes[0].start = '2026-12-10';
+  db.codes[0].end = '2026-12-01';
+  assert.throws(() => L.normalizeDb(db));
+});
+
+test('月の予定を平日に15分単位で均等に割り振る', () => {
+  const db = sample();
+  L.setMonthTarget(db, '2026-12', 'a/2', 40 * 60 + 10);
+  assert.deepEqual(L.distribute(db, '2026-12', 'a/2'), { placed: 2410, left: 0 });
+  assert.equal(L.allocated(db, '2026-12', 'a/2'), 2410);
+  const v = L.monthDates('2026-12').map((d) => [d, L.getWork(db, d, 'a/2', 'plan')]);
+  assert.ok(v.every(([d, m]) => (L.isHoliday(db, d) ? !m : m > 0)));
+  const mins = v.map((x) => x[1]).filter(Boolean);
+  assert.ok(Math.max(...mins) - Math.min(...mins) <= 15);
+  assert.deepEqual(L.distribute(db, '2026-12', 'a/2'), { placed: 0, left: 0 }, '二度押しても増えない');
+});
+
+test('割り振りは手入力・期間・開始日・他の予定の空きを守る', () => {
+  const db = sample();
+  Object.assign(db.codes[0], { start: '2026-12-07', end: '2026-12-11' });
+  L.setWork(db, '2026-12-07', 'a/2', 120, 'plan');
+  L.setWork(db, '2026-12-09', 'b/1', 420, 'plan');
+  L.setMonthTarget(db, '2026-12', 'a/2', 40 * 60);
+  const r = L.distribute(db, '2026-12', 'a/2', '2026-12-08');
+  const at = (n) => L.getWork(db, `2026-12-${n}`, 'a/2', 'plan');
+  assert.deepEqual(['04', '07', '08', '09', '10', '11', '14'].map(at), [undefined, 120, 480, 60, 480, 480, undefined]);
+  assert.deepEqual(r, { placed: 1500, left: 780 });
+});
+
+test('全体予定の集計は月の予定と日の予定の大きいほうを使う', () => {
+  const db = sample();
+  db.codes[0].budget = 6000;
+  L.setMonthTarget(db, '2026-12', 'a/2', 1200);
+  L.setWork(db, '2026-12-01', 'a/2', 60, 'plan');
+  L.setWork(db, '2027-01-05', 'a/1', 90, 'plan');
+  L.setWork(db, '2026-12-01', 'a/2', 300);
+  L.setWork(db, '2026-12-01', 'b/1', 999);
+  assert.deepEqual(L.budgetOf(db, db.codes[0]), { budget: 6000, planned: 1290, actual: 300, unplanned: 4710, rest: 5700 });
+  assert.equal(L.budgetOf(db, db.codes[1]).rest, null);
+});
+
+test('月の行の追加・引き継ぎ・削除・往復', () => {
+  const db = sample();
+  L.setMonthTarget(db, '2026-12', 'a/1', 0);
+  assert.deepEqual(L.monthRows(db, '2026-12'), ['a/1']);
+  assert.ok(!L.isUsed(db, 'a/1'));
+  L.setMonthTarget(db, '2026-12', 'a/1', 600);
+  assert.ok(L.isUsed(db, 'a/1'));
+  assert.deepEqual(L.previousMonthRows(db, '2027-01'), ['a/1']);
+  assert.deepEqual(L.normalizeDb(JSON.parse(JSON.stringify(db))), db);
+  L.setWork(db, '2026-12-01', 'a/1', 60, 'plan');
+  L.setWork(db, '2026-12-01', 'a/1', 30);
+  L.removeMonthRow(db, '2026-12', 'a/1');
+  assert.deepEqual([L.monthRows(db, '2026-12'), L.getWork(db, '2026-12-01', 'a/1')], [[], 30]);
+  assert.equal(L.parseHours('160:30', L.MAX_TOTAL), 9630);
+  assert.equal(L.parseHours('160'), undefined);
+  assert.throws(() => L.normalizeDb({ ...db, monthPlans: { '2026-13': {} } }));
+});
+
+test('まとめて割り振るときは期間の短いコードが先', () => {
+  const db = sample();
+  Object.assign(db.codes[1], { start: '2026-12-01', end: '2026-12-02' });
+  assert.deepEqual(L.byFewestDays(db, '2026-12', ['a/1', 'a/2', 'b/1']), ['b/1', 'a/1', 'a/2']);
+});
