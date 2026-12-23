@@ -505,6 +505,8 @@
   // 内容が同じなら必ず同じ文字列になる形
   const canonical = (db, indent) => JSON.stringify(unflatten(flatten(db), db.stamps), null, indent);
 
+  const dataFileText = (db) => `window.KosuData = ${canonical(db, 1)};\n`;
+
   // before（flatten の結果）から変わった項目に時刻を付け、今の flatten を返す
   function stampChanges(before, db, now = Date.now()) {
     const after = flatten(db);
@@ -552,7 +554,7 @@
   }
 
   const api = {
-    flatten, canonical, stampChanges, ensureStamps, mergeDb,
+    flatten, canonical, dataFileText, stampChanges, ensureStamps, mergeDb,
     WEEKDAYS, defaultDb, ymd, toDate, addDays, mondayOf, weekDates, monthDates, addMonths, clean,
     parseTime, parseHours, parseBreak, fmtTime, fmtHours, isHoliday, calcDay, totals, stampTarget,
     setField, setWork, getWork, inPeriod, overlaps, fmtPeriod, periodErrors, lookup, sortKeys, isUsed, dropRows, weekRows, previousRows, aggregate,

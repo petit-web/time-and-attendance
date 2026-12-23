@@ -15,7 +15,7 @@
   let pendingReload = false; // ダイアログを開いている間に、別タブで変更があった
   let pendingRender = false; // 入力の途中なので、画面の更新を待っている
   let typing = false;
-  let sync = null;
+  let sync = null, dataFile = null;
   let db = load();
 
   // ---- 保存 ----
@@ -45,6 +45,7 @@
       snapshot = L.flatten(db);
     }
     if (sync) sync.changed();
+    if (dataFile) dataFile.refresh();
     return persist();
   }
   function persist() {
@@ -60,6 +61,7 @@
     if (e.key !== KEY) return;
     if (dialog.open) { pendingReload = true; return; }
     db = load();
+    dataFile.refresh();
     softRender();
   });
 
@@ -85,6 +87,7 @@
     if (pendingReload) { pendingReload = false; db = load(); pendingRender = true; }
     if (pendingRender) softRender();
     sync.run();
+    dataFile.check();
   }));
 
   let toastTimer;
@@ -555,7 +558,12 @@
   function settingsView() {
     const s = db.settings;
     const st = sync.state, on = !['off', 'unsupported'].includes(st.kind);
-    main.innerHTML = `<section class="panel"><h2>フォルダへの自動保存</h2>
+    main.innerHTML = `<section class="panel"><h2>data.js への保存（半自動）</h2>
+      <p>フォルダを選べないパソコン向けの方法です。index.html と同じフォルダに data.js を置くと、開いたときに自動で読み込みます。</p>
+      <p>保存するときは「data.js に保存」を押し、ダウンロードされた data.js で同じフォルダのファイルを上書きしてください。名前が「data (1).js」などになった場合は、data.js に直してください。</p>
+      <p id="data-detail"></p>
+      <div class="actions"><button class="primary" data-act="data-save">data.js に保存</button></div></section>
+      <section class="panel"><h2>フォルダへの自動保存</h2>
       ${st.kind === 'unsupported' ? '<p>このブラウザでは使えません。パソコンの Chrome または Edge で開いてください。</p>' : `
       <p>選んだフォルダの ${sync.fileName} に、入力のたびに自動で保存します。OneDriveのフォルダを選び、他の端末でも同じフォルダを選ぶと、同じデータを使えます。</p>
       ${on ? `<p>保存先: <b>${esc(st.folder)}</b><br><span id="sync-detail"></span></p>` : ''}
@@ -571,9 +579,20 @@
       <div class="field"><label for="s-format">時間の表示</label><select id="s-format" data-set="format"><option value="decimal">1.5（小数）</option><option value="hm" ${s.format === 'hm' ? 'selected' : ''}>1:30（時:分）</option></select></div>
       <label class="check"><input type="checkbox" data-set="holidayOvertime" ${s.holidayOvertime ? 'checked' : ''}>休日の勤務はすべて残業時間に数える</label>
       <p class="hint">残業時間は、勤務時間のうち所定労働時間を超えた分です。変更すると過去の日も計算し直されます。</p></section>`;
-    showSync(st);
+    showSync();
   }
-  function showSync(st) {
+  function dataHtml() {
+    const st = dataFile.state, again = '<button data-act="data-save">もう一度書き出す</button>';
+    if (st.kind === 'broken') return `<span class="bad" title="${esc(st.message)}">data.js を読み込めません</span>`;
+    if (st.kind === 'saved') return '<span class="ok">data.js に保存済み</span>';
+    if (st.pending) return `<span class="bad">data.js を index.html のフォルダに上書きしてください</span> ${again}`;
+    if (st.kind === 'unsaved') return '<span class="bad">data.js に未保存の変更があります</span> <button class="primary" data-act="data-save">data.js に保存</button>';
+    if (st.kind === 'missing') return '<button data-act="data-save">data.js に保存</button>';
+    return '';
+  }
+  function showSync() {
+    if (!sync || !dataFile) return;
+    const st = sync.state;
     const time = st.at ? L.fmtTime(st.at.getHours() * 60 + st.at.getMinutes()) : '';
     const html = {
       ok: `<span class="ok">フォルダに保存済み ${time}</span>`,
@@ -581,8 +600,16 @@
       permission: '<span class="bad">フォルダへの保存が止まっています</span> <button class="primary" data-sync="resume">保存を再開</button>',
       error: `<span class="bad" title="${esc(st.message)}">フォルダに保存できません</span> <button data-sync="retry">再試行</button>`,
     }[st.kind] || '';
+    const top = html || dataHtml(); // フォルダへの自動保存を使っていれば、そちらの状態を優先する
     const box = $('#sync');
-    if (box.innerHTML !== html) box.innerHTML = html;
+    if (box.innerHTML !== top) box.innerHTML = top;
+    const data = $('#data-detail');
+    if (data) data.innerHTML = {
+      missing: '同じフォルダに data.js はまだありません。',
+      broken: `<span class="bad">data.js を読み込めません。OneDriveなどの同期が終わっているか確認してください（${esc(dataFile.state.message)}）</span>`,
+      saved: '<span class="ok">いまのデータは data.js に入っています。</span>',
+      unsaved: '<span class="bad">data.js に入っていない変更があります。</span>',
+    }[dataFile.state.kind] || '';
     const detail = $('#sync-detail');
     if (detail) detail.innerHTML = st.kind === 'error' ? `<span class="bad">${esc(st.message)}</span>`
       : st.kind === 'permission' ? '<span class="bad">ブラウザの許可が必要です。画面右上の「保存を再開」を押してください。</span>' : html;
@@ -591,6 +618,7 @@
     const k = e.target.dataset.sync;
     if (k === 'resume') sync.resume().catch((err) => toast(err.message));
     else if (k === 'retry') sync.run();
+    else if (e.target.dataset.act === 'data-save') actions['data-save']();
   });
 
   function changeSetting(el) {
@@ -677,6 +705,13 @@
       download(`工数勤怠バックアップ_${today()}.json`, JSON.stringify(db, null, 2), 'application/json');
       save(); render();
     },
+    'data-save': async () => {
+      await dataFile.check(); // 他の端末の変更が届いていれば、取り込んでから書き出す
+      if (dataFile.state.kind === 'broken' && !(await ask('data.js を読み込めません',
+        '同じフォルダの data.js が壊れているか、同期の途中です。このまま書き出して上書きすると、他の端末で入力した内容が失われることがあります。', 'このまま書き出す'))) return;
+      dataFile.write();
+      toast('data.js を書き出しました。index.html と同じフォルダの data.js に上書きしてください');
+    },
     restore: () => file.click(),
     'sync-choose': async () => {
       try {
@@ -738,9 +773,27 @@
       db = merged;
       snapshot = L.flatten(db);
       persist();
+      dataFile.refresh();
       softRender();
     },
     onState: showSync,
   });
+  dataFile = window.createDataFile({
+    getDb: () => db,
+    busy: () => dialog.open,
+    download,
+    apply: (merged) => {
+      db = merged;
+      snapshot = L.flatten(db);
+      persist();
+      sync.changed();
+      softRender();
+    },
+    onState: showSync,
+  });
+  window.addEventListener('beforeunload', (e) => { // data.js を使っているときだけ、上書きのし忘れを知らせる
+    if (['off', 'unsupported'].includes(sync.state.kind) && dataFile.state.kind === 'unsaved') e.preventDefault();
+  });
+  dataFile.check();
   render();
 })();

@@ -355,3 +355,11 @@ test('勤務場所の保存・候補・CSV・統合', () => {
 test('CSVの見出しはオーダー・オーダー名', () => {
   assert.match(L.workCsv(sample(), []), /^\ufeff日付,曜日,オーダー,オーダー名,工程,工程名,時間,予定時間,期間チェック\r\n$/);
 });
+
+test('data.js は script として読め、元のデータに戻る', () => {
+  const db = L.ensureStamps(sample());
+  edit(db, 100, (d) => L.setField(d, D, 'place', '"</script>\u2028`${1}'));
+  const window = {};
+  new Function('window', L.dataFileText(db))(window);
+  assert.equal(L.canonical(L.normalizeDb(window.KosuData)), L.canonical(db));
+});
