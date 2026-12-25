@@ -558,11 +558,11 @@
   function settingsView() {
     const s = db.settings;
     const st = sync.state, on = !['off', 'unsupported'].includes(st.kind);
-    main.innerHTML = `<section class="panel"><h2>data.js への保存（半自動）</h2>
-      <p>フォルダを選べないパソコン向けの方法です。index.html と同じフォルダに data.js を置くと、開いたときに自動で読み込みます。</p>
-      <p>保存するときは「data.js に保存」を押し、ダウンロードされた data.js で同じフォルダのファイルを上書きしてください。名前が「data (1).js」などになった場合は、data.js に直してください。</p>
+    main.innerHTML = `<section class="panel"><h2>ファイルへの保存（ボタン）</h2>
+      <p>「ファイルに保存」を押すと、データがダウンロードフォルダに保存されます。<b>このシステムのフォルダをダウンロードフォルダの中に置いておくと</b>、保存したファイルを移動しなくても、次に開いたとき自動で読み込みます。</p>
       <p id="data-detail"></p>
-      <div class="actions"><button class="primary" data-act="data-save">data.js に保存</button></div></section>
+      <div class="actions"><button class="primary" data-act="data-save">ファイルに保存</button></div>
+      <p class="hint">保存するたびに「kosu-kintai-data (1).js」のような番号付きのファイルが増えます。すべて読み込んで新しい内容を使うので、そのままで問題ありません。</p></section>
       <section class="panel"><h2>フォルダへの自動保存</h2>
       ${st.kind === 'unsupported' ? '<p>このブラウザでは使えません。パソコンの Chrome または Edge で開いてください。</p>' : `
       <p>選んだフォルダの ${sync.fileName} に、入力のたびに自動で保存します。OneDriveのフォルダを選び、他の端末でも同じフォルダを選ぶと、同じデータを使えます。</p>
@@ -581,13 +581,15 @@
       <p class="hint">残業時間は、勤務時間のうち所定労働時間を超えた分です。変更すると過去の日も計算し直されます。</p></section>`;
     showSync();
   }
+  const savedPlace = 'このシステムのフォルダを、ダウンロードフォルダの中に置いてください';
   function dataHtml() {
-    const st = dataFile.state, again = '<button data-act="data-save">もう一度書き出す</button>';
-    if (st.kind === 'broken') return `<span class="bad" title="${esc(st.message)}">data.js を読み込めません</span>`;
-    if (st.kind === 'saved') return '<span class="ok">data.js に保存済み</span>';
-    if (st.pending) return `<span class="bad">data.js を index.html のフォルダに上書きしてください</span> ${again}`;
-    if (st.kind === 'unsaved') return '<span class="bad">data.js に未保存の変更があります</span> <button class="primary" data-act="data-save">data.js に保存</button>';
-    if (st.kind === 'missing') return '<button data-act="data-save">data.js に保存</button>';
+    const st = dataFile.state, button = (label, cls = '') => `<button class="${cls}" data-act="data-save">${label}</button>`;
+    if (st.waiting) return '<span class="sub">保存を確認しています…</span>';
+    if (st.kind === 'broken') return '<span class="bad">保存したファイルを読み込めません</span>';
+    if (st.kind === 'saved') return '<span class="ok">ファイルに保存済み</span>';
+    if (st.pending) return `<span class="bad" title="${savedPlace}">保存したファイルが見つかりません</span> ${button('もう一度保存')}`;
+    if (st.kind === 'unsaved') return `<span class="bad">未保存の変更があります</span> ${button('ファイルに保存', 'primary')}`;
+    if (st.kind === 'missing') return button('ファイルに保存');
     return '';
   }
   function showSync() {
@@ -604,12 +606,18 @@
     const box = $('#sync');
     if (box.innerHTML !== top) box.innerHTML = top;
     const data = $('#data-detail');
-    if (data) data.innerHTML = {
-      missing: '同じフォルダに data.js はまだありません。',
-      broken: `<span class="bad">data.js を読み込めません。OneDriveなどの同期が終わっているか確認してください（${esc(dataFile.state.message)}）</span>`,
-      saved: '<span class="ok">いまのデータは data.js に入っています。</span>',
-      unsaved: '<span class="bad">data.js に入っていない変更があります。</span>',
-    }[dataFile.state.kind] || '';
+    if (data) {
+      const d = dataFile.state;
+      data.innerHTML = [
+        d.pending && !d.waiting ? `<span class="bad">保存したファイルが見つかりません。${savedPlace}。</span>` : {
+          missing: '保存したファイルはまだありません。',
+          saved: '<span class="ok">いまのデータはファイルに入っています。</span>',
+          unsaved: '<span class="bad">ファイルに入っていない変更があります。</span>',
+        }[d.kind],
+        d.bad.length ? `<span class="bad">読み込めないファイルがあります: ${esc(d.bad.join('、'))}</span>` : '',
+        d.count >= 20 ? `保存したファイルが${d.count}個あります。「ファイルに保存済み」と出ているときにすべて削除し、もう一度「ファイルに保存」を押すと1個にまとまります。` : '',
+      ].filter(Boolean).join('<br>');
+    }
     const detail = $('#sync-detail');
     if (detail) detail.innerHTML = st.kind === 'error' ? `<span class="bad">${esc(st.message)}</span>`
       : st.kind === 'permission' ? '<span class="bad">ブラウザの許可が必要です。画面右上の「保存を再開」を押してください。</span>' : html;
@@ -706,11 +714,9 @@
       save(); render();
     },
     'data-save': async () => {
-      await dataFile.check(); // 他の端末の変更が届いていれば、取り込んでから書き出す
-      if (dataFile.state.kind === 'broken' && !(await ask('data.js を読み込めません',
-        '同じフォルダの data.js が壊れているか、同期の途中です。このまま書き出して上書きすると、他の端末で入力した内容が失われることがあります。', 'このまま書き出す'))) return;
-      dataFile.write();
-      toast('data.js を書き出しました。index.html と同じフォルダの data.js に上書きしてください');
+      if (dataFile.state.waiting) return;
+      await dataFile.check(); // 新しいファイルがあれば、取り込んでから書き出す
+      toast(await dataFile.write() ? '保存しました' : `保存したファイルが見つかりません。${savedPlace}`);
     },
     restore: () => file.click(),
     'sync-choose': async () => {
@@ -791,7 +797,7 @@
     },
     onState: showSync,
   });
-  window.addEventListener('beforeunload', (e) => { // data.js を使っているときだけ、上書きのし忘れを知らせる
+  window.addEventListener('beforeunload', (e) => { // ファイルに保存して使っているときだけ、保存のし忘れを知らせる
     if (['off', 'unsupported'].includes(sync.state.kind) && dataFile.state.kind === 'unsaved') e.preventDefault();
   });
   dataFile.check();

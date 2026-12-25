@@ -356,7 +356,7 @@ test('CSVの見出しはオーダー・オーダー名', () => {
   assert.match(L.workCsv(sample(), []), /^\ufeff日付,曜日,オーダー,オーダー名,工程,工程名,時間,予定時間,期間チェック\r\n$/);
 });
 
-test('data.js は script として読め、元のデータに戻る', () => {
+test('保存ファイルは script として読め、元のデータに戻る', () => {
   const db = L.ensureStamps(sample());
   edit(db, 100, (d) => L.setField(d, D, 'place', '"</script>\u2028`${1}'));
   const window = {};
